@@ -46,10 +46,11 @@
       </div>
     </aside>
     <main class="main-area" id="main">
-      <header class="topbar"><button class="mobile-menu" data-action="toggle-menu" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false">☰</button><div class="breadcrumb">Workspace <span>/</span> <strong id="breadcrumbTitle">Overview</strong></div><div class="top-actions"><span class="ai-indicator" id="aiIndicator"><i></i> Smart rules</span><button class="icon-button" data-action="export" title="Export campaign data" aria-label="Export campaign data"><svg><use href="#i-download"/></svg></button><button class="icon-button" data-page="settings" title="Business profile" aria-label="Business profile"><svg><use href="#i-settings"/></svg></button></div></header>
+      <header class="topbar"><button class="mobile-menu" data-action="toggle-menu" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false">☰</button><div class="breadcrumb">Workspace <span>/</span> <strong id="breadcrumbTitle">Overview</strong></div><div class="top-actions"><span class="ai-indicator" id="aiIndicator"><i></i> Smart rules</span><button class="button button-secondary hidden" id="logoutButton" data-action="logout" type="button">Sign out</button><button class="icon-button" data-action="export" title="Export campaign data" aria-label="Export campaign data"><svg><use href="#i-download"/></svg></button><button class="icon-button" data-page="settings" title="Business profile" aria-label="Business profile"><svg><use href="#i-settings"/></svg></button></div></header>
       <section id="content" class="content" tabindex="-1" aria-label="Page content"></section>
     </main>
   </div>
+  <div id="authRoot" class="hidden"></div>
   <div id="modalRoot"></div>
   <div id="toastRoot" aria-live="polite" aria-atomic="true"></div>
 </body>

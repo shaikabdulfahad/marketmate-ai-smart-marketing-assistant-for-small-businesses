@@ -8,11 +8,12 @@ import time
 from collections import deque
 from threading import Lock
 
-from flask import Flask, Response, jsonify, request, send_from_directory
+from flask import Flask, Response, g, jsonify, request, send_from_directory
 
 from . import __version__, ai, engine, validation
 from .config import ROOT, STATIC_FILES, Config
 from .db import Database
+from .supabase import SupabaseDatabase, SupabaseError, verify_access_token
 from .validation import ValidationError
 
 log = logging.getLogger(__name__)
@@ -53,9 +54,20 @@ def create_app(config: Config | None = None) -> Flask:
     app = Flask(__name__, static_folder=None)
     app.config["MAX_CONTENT_LENGTH"] = cfg.max_body_bytes
     app.json.ensure_ascii = False
-    db = Database(cfg.db_path)
-    db.initialize()
+    local_db = None
+    if not cfg.supabase_enabled and not cfg.vercel:
+        local_db = Database(cfg.db_path)
+        local_db.initialize()
     limiter = RateLimiter()
+
+    def database():
+        if cfg.supabase_enabled:
+            return SupabaseDatabase(
+                cfg.supabase_url, cfg.supabase_anon_key, g.access_token, g.user_id,
+            )
+        if cfg.vercel:
+            raise SupabaseError(503, "Supabase is not configured for this deployment.")
+        return local_db
 
     def client_ip() -> str:
         if cfg.behind_proxy:
@@ -83,13 +95,38 @@ def create_app(config: Config | None = None) -> Flask:
             return jsonify(error="Too many requests. Please wait a minute and try again."), 429
         return None
 
+    @app.before_request
+    def authenticate():
+        if not request.path.startswith("/api/") or request.path in ("/api/health", "/api/public-config"):
+            return None
+        if not cfg.supabase_enabled:
+            if cfg.vercel:
+                return jsonify(error="Supabase is not configured for this deployment."), 503
+            return None
+        authorization = request.headers.get("Authorization", "")
+        scheme, _, access_token = authorization.partition(" ")
+        if scheme.lower() != "bearer" or not access_token.strip():
+            return jsonify(error="Please sign in to continue."), 401
+        try:
+            user = verify_access_token(cfg.supabase_url, cfg.supabase_anon_key, access_token.strip())
+        except SupabaseError as exc:
+            return jsonify(error=str(exc)), exc.status
+        if not user:
+            return jsonify(error="Your session is invalid or expired. Please sign in again."), 401
+        g.access_token = access_token.strip()
+        g.user_id = user["id"]
+        return None
+
     @app.after_request
     def secure(response: Response):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-        response.headers["Content-Security-Policy"] = CSP
+        csp = CSP
+        if cfg.supabase_enabled:
+            csp = csp.replace("connect-src 'self';", "connect-src 'self' https://*.supabase.co;")
+        response.headers["Content-Security-Policy"] = csp
         response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
         if request.is_secure:
             response.headers["Strict-Transport-Security"] = "max-age=31536000"
@@ -99,6 +136,10 @@ def create_app(config: Config | None = None) -> Flask:
     @app.errorhandler(ValidationError)
     def bad_input(exc):
         return jsonify(error=str(exc)), 400
+
+    @app.errorhandler(SupabaseError)
+    def data_service_error(exc):
+        return jsonify(error=str(exc)), exc.status
 
     @app.errorhandler(404)
     def missing(_):
@@ -119,18 +160,35 @@ def create_app(config: Config | None = None) -> Flask:
 
     # ---- read endpoints -----------------------------------------------
     def build_context(params: dict) -> dict:
+        db = database()
         business, catalog, campaigns = db.business(), db.products(), db.campaigns()
+        if not business:
+            raise ValidationError("Create your business profile before generating suggestions.")
         product = db.product(params.get("product_id")) or (catalog[0] if catalog else {})
         return {"business": business, "catalog": catalog, "campaigns": campaigns, "product": product,
                 "goal": params["goal"], "channel": params["channel"], "audience": params["audience"], "offer": params["offer"]}
 
     @app.get("/api/health")
     def health():
-        return jsonify(ok=True, version=__version__, aiConfigured=cfg.ai_enabled)
+        return jsonify(ok=True, version=__version__, aiConfigured=cfg.ai_enabled,
+                       supabaseConfigured=cfg.supabase_enabled)
+
+    @app.get("/api/public-config")
+    def public_config():
+        if cfg.supabase_enabled:
+            return jsonify(mode="supabase", supabaseUrl=cfg.supabase_url,
+                           supabaseAnonKey=cfg.supabase_anon_key)
+        if cfg.vercel:
+            return jsonify(mode="unconfigured")
+        return jsonify(mode="local")
 
     @app.get("/api/board")
     def board():
+        db = database()
         business, products, campaigns = db.business(), db.products(), db.campaigns()
+        if not business:
+            return jsonify(business=None, products=[], campaigns=[], insights=engine.analyze([], {}),
+                           defaults={}, aiConfigured=cfg.ai_enabled, demoMode=False)
         goal = ai.goal_from_text(business.get("goal", ""))
         defaults = {}
         if products:
@@ -142,6 +200,7 @@ def create_app(config: Config | None = None) -> Flask:
 
     @app.get("/api/export.csv")
     def export():
+        db = database()
         headers = ["Campaign", "Product", "Goal", "Channel", "Start", "End", "Status", "Audience", "Offer",
                    "Budget", "Reach", "Clicks", "Orders", "Spend"]
         keys = ["name", "product_name", "goal", "channel", "start_date", "end_date", "status", "audience", "offer",
@@ -157,39 +216,39 @@ def create_app(config: Config | None = None) -> Flask:
     # ---- business ------------------------------------------------------
     @app.post("/api/business")
     def save_business():
-        return jsonify(db.update_business(validation.business(body())))
+        return jsonify(database().update_business(validation.business(body())))
 
     # ---- products ------------------------------------------------------
     @app.post("/api/products")
     def create_product():
-        return jsonify(db.create_product(validation.product(body()))), 201
+        return jsonify(database().create_product(validation.product(body()))), 201
 
     @app.put("/api/products/<int:product_id>")
     def update_product(product_id: int):
-        row = db.update_product(product_id, validation.product(body()))
+        row = database().update_product(product_id, validation.product(body()))
         return jsonify(row) if row else not_found("Product")
 
     @app.delete("/api/products/<int:product_id>")
     def delete_product(product_id: int):
-        return jsonify(ok=True) if db.delete_product(product_id) else not_found("Product")
+        return jsonify(ok=True) if database().delete_product(product_id) else not_found("Product")
 
     # ---- campaigns -----------------------------------------------------
     @app.post("/api/campaigns")
     def create_campaign():
-        return jsonify(db.create_campaign(validation.campaign(body()))), 201
+        return jsonify(database().create_campaign(validation.campaign(body()))), 201
 
     @app.put("/api/campaigns/<int:campaign_id>")
     def update_campaign(campaign_id: int):
-        row = db.update_campaign(campaign_id, validation.campaign(body()))
+        row = database().update_campaign(campaign_id, validation.campaign(body()))
         return jsonify(row) if row else not_found("Campaign")
 
     @app.delete("/api/campaigns/<int:campaign_id>")
     def delete_campaign(campaign_id: int):
-        return jsonify(ok=True) if db.delete_campaign(campaign_id) else not_found("Campaign")
+        return jsonify(ok=True) if database().delete_campaign(campaign_id) else not_found("Campaign")
 
     @app.post("/api/results/<int:campaign_id>")
     def save_results(campaign_id: int):
-        return jsonify(ok=True) if db.save_results(campaign_id, validation.results(body())) else not_found("Campaign")
+        return jsonify(ok=True) if database().save_results(campaign_id, validation.results(body())) else not_found("Campaign")
 
     # ---- generation ----------------------------------------------------
     @app.post("/api/generate")

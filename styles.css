@@ -26,3 +26,17 @@
 th[scope=row]{font-weight:600;text-align:left}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 tbody th[scope=row]{text-transform:none;letter-spacing:0;font-size:inherit;color:var(--ink)}
+body.auth-mode{min-height:100vh;display:grid;place-items:center;padding:24px}
+.auth-card{width:min(460px,100%);padding:28px}
+.auth-card .brand-mark{margin-bottom:20px}
+.auth-card h1{font:600 25px 'Space Grotesk',sans-serif;margin:0 0 8px}
+.auth-card>p:not(.eyebrow){color:var(--muted);font-size:12px;line-height:1.55}
+.auth-card .eyebrow{margin-bottom:6px}
+.auth-card .notice-box{margin:12px 0 0}
+.auth-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.auth-card .field-hint{display:block;margin-top:14px}
+body.onboarding .sidebar,body.onboarding .topbar{display:none}
+body.onboarding .main-area{margin-left:0}
+body.onboarding .content{max-width:760px;padding-top:8vh}
+body.onboarding .page-head{align-items:flex-start}
+@media(max-width:520px){body.auth-mode{padding:14px}.auth-card{padding:21px}.auth-actions{grid-template-columns:1fr}}

@@ -43,8 +43,17 @@ pip install -r requirements.txt
 python3 server.py            # http://127.0.0.1:8000
 ```
 
-The first run creates `marketmate.sqlite3` with a demo café, products and campaigns (clearly labelled as demo data).
-Optional Gemini wording: `export GEMINI_API_KEY=...` (server-side only; never sent to the browser or stored). Other settings: `GEMINI_MODEL`, `PORT`, `MARKETMATE_DB`, `MARKETMATE_RATE_LIMIT`, `MARKETMATE_AI_RATE_LIMIT`.
+Without Supabase settings, local development uses `marketmate.sqlite3` and clearly labelled Bloom & Bean demo data. For an authenticated Supabase setup:
+
+1. Create a Supabase project.
+2. Run [`supabase/migrations/20261208171000_initial_schema.sql`](supabase/migrations/20261208171000_initial_schema.sql) in its SQL Editor.
+3. In Supabase Auth, set the Site URL to your deployment URL and add `http://127.0.0.1:8000` as a redirect URL for local use. Configure the email provider and confirmation policy you want.
+4. Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in Vercel Environment Variables. `SUPABASE_ANON_KEY` is accepted for older projects. Never set or expose a service-role key in the browser or commit it.
+5. Redeploy. The production app deliberately fails closed and displays a setup message if Supabase is not configured.
+
+The Supabase migration creates `businesses`, `products`, and `campaigns`, enables RLS, and grants authenticated users access only to rows owned by their account. New accounts create their own business profile during onboarding. Existing Vercel `/tmp` demo data is not migrated.
+
+Optional Gemini wording uses `GEMINI_API_KEY` (server-side only; never sent to the browser). Other settings: `GEMINI_MODEL`, `PORT`, `MARKETMATE_HOST`, `MARKETMATE_DB`, `MARKETMATE_RATE_LIMIT`, and `MARKETMATE_AI_RATE_LIMIT`. Supabase Auth uses the publishable/anon key in the browser, then the Flask API verifies the user's access token and sends that token with database requests so Postgres RLS is enforced. No service-role key is required.
 
 ## 5. Tests
 
@@ -52,11 +61,12 @@ Optional Gemini wording: `export GEMINI_API_KEY=...` (server-side only; never se
 python3 -m unittest discover -s tests -t . -v
 ```
 
-41 tests, standard library only, run in CI on every push (`.github/workflows/ci.yml`):
+47 tests, standard library only, run in CI on every push and pull request (`.github/workflows/ci.yml`):
 
 - `test_engine.py`: margin floor, thin-margin handling, goal-dependent offers, scoring, channel limits, analytics edge cases (zero division, overspend, weak funnels).
 - `test_validation.py`: NaN/Infinity, negatives, enums, dates, control characters, consistency of results.
-- `test_api.py`: the deployed Flask app end to end, including a regression test for a campaign-edit bug, rate limits, security headers, static allow-list, CSV formula injection, and the Gemini layer with a mocked model (valid, garbage, and failing output).
+- `test_api.py`: Flask API behavior, campaign-edit regression, rate limits, security headers, static allow-list, CSV formula injection, and Gemini output/fallback behavior.
+- `test_supabase.py`: authenticated request enforcement, production fail-closed configuration, verified user context, and business-scoped data lookup.
 
 ## 6. Architecture
 
@@ -67,14 +77,17 @@ api/index.py                     Vercel entry point (same app)
 marketmate/
   app.py          Flask routes, security headers, rate limiting
   validation.py   All input checks (types, ranges, enums, lengths)
-  db.py           SQLite access, parameterised SQL
+  db.py           Local SQLite access and demo data
+  supabase.py     Supabase Auth verification and user-scoped PostgREST access
   engine.py       Deterministic decision logic
   ai.py           Optional Gemini refinement + safe fallback
   config.py       Environment configuration
+supabase/
+  migrations/     Postgres schema, grants, and row-level security policies
 tests/
 ```
 
-There is **one** implementation of the API. Routes are thin; logic lives in small, testable modules.
+There is **one** implementation of the API. Local development uses SQLite; configured deployments use Supabase Postgres. Routes are thin; logic lives in small, testable modules.
 
 ## 7. Security, efficiency and accessibility
 
@@ -85,11 +98,12 @@ There is **one** implementation of the API. Routes are thin; logic lives in smal
 - Separate rate limits for writes and for AI calls; generic error messages (no stack traces or internals).
 - CSP, `nosniff`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy` and COOP on every response, including static files and the Vercel deployment.
 - Static files served from an explicit allow-list; all SQL parameterised; HTML output escaped; CSV export neutralises spreadsheet formulas.
-- API key is read from the environment only and never returned by any endpoint (tested).
+- Supabase access tokens are verified with Supabase Auth; the user's JWT is used for PostgREST calls, and RLS policies scope business, product, and campaign rows to that user.
+- Only the Supabase publishable/anon key is exposed to the browser. The Gemini key remains server-side and is never returned by an endpoint (tested).
 
 **Efficiency**
 - No front-end build or dependencies; one request loads the dashboard (`/api/board`); analytics are computed once on the server.
-- Short-lived SQLite connections that are always closed; indexed date column; debounced search; fonts loaded once.
+- Local SQLite connections are short-lived and closed; Supabase queries are scoped and indexed by business; campaign dates are indexed; search is debounced; fonts load once.
 
 **Accessibility**
 - Skip link, landmarks, `aria-current` navigation, focus moved to the page heading after navigation.
@@ -103,7 +117,9 @@ There is **one** implementation of the API. Routes are thin; logic lives in smal
 - The safety floor (keep at least 50% of unit margin, max 30% off) is a sensible default, not financial advice. Owners should confirm against overheads.
 - Metrics are **entered manually**; no social accounts are connected, so figures are not platform-verified. Audience groups are **hypotheses**, not customer data.
 - Timing hints are common-sense heuristics, labelled as such.
-- Single-business prototype: no sign-in. Before public use, add authentication, per-user data, a hosted database, and an edge/WAF rate limit (the in-memory limiter protects one process only). On Vercel, SQLite lives in `/tmp` and resets when an instance recycles.
+- Local development intentionally remains a no-login demo with seeded SQLite. The production deployment requires Supabase configuration and authenticated accounts; the Supabase RLS migration must be applied before enabling it.
+- The prototype allows one business per account and does not provide password resets, social publishing, or platform-connected analytics. Metrics are manual. The in-memory rate limiter protects one process, not a fleet; use an edge/WAF limit before scaling.
+- Supabase Auth tokens are held in browser `sessionStorage`; keep the app's output escaping and Content Security Policy intact, and do not enter sensitive customer data into the optional Gemini prompts.
 
 ## 9. Business plan (summary)
 

@@ -3,7 +3,11 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const contentRoot = $('#content');
 const modalRoot = $('#modalRoot');
+const authRoot = $('#authRoot');
+const AUTH_SESSION_KEY = 'marketmate.auth.session';
 let board = null;
+let apiConfig = { mode: 'local' };
+let authSession = loadAuthSession();
 let activePage = 'overview';
 let calendarDate = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
 let studioOutput = null;
@@ -48,17 +52,74 @@ function showToast(message, error = false) {
   root.innerHTML = `<div class="toast ${error ? 'error' : ''}" role="status">${escapeHtml(message)}</div>`;
   window.setTimeout(() => { root.innerHTML = ''; }, 3000);
 }
-async function request(path, options = {}) {
-  const response = await fetch(path, {
-    ...options,
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }
+function loadAuthSession() {
+  const raw = sessionStorage.getItem(AUTH_SESSION_KEY);
+  if (!raw) return null;
+  try { return JSON.parse(raw); }
+  catch { sessionStorage.removeItem(AUTH_SESSION_KEY); return null; }
+}
+function saveAuthSession(session) {
+  authSession = session;
+  sessionStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session));
+}
+function clearAuthSession() {
+  authSession = null;
+  sessionStorage.removeItem(AUTH_SESSION_KEY);
+}
+function authHeaders() {
+  return apiConfig.mode === 'supabase' && authSession?.access_token
+    ? { Authorization: `Bearer ${authSession.access_token}` }
+    : {};
+}
+async function supabaseAuth(path, payload, accessToken = '') {
+  const headers = { apikey: apiConfig.supabaseAnonKey, 'Content-Type': 'application/json' };
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+  const response = await fetch(`${apiConfig.supabaseUrl}/auth/v1/${path}`, {
+    method: 'POST', headers, body: JSON.stringify(payload)
   });
+  const text = await response.text();
+  const data = text ? JSON.parse(text) : {};
+  if (!response.ok) throw new Error(data.msg || data.message || data.error_description || 'Authentication failed.');
+  return data;
+}
+async function refreshAuthSession() {
+  if (!authSession?.refresh_token) return false;
+  const session = await supabaseAuth('token?grant_type=refresh_token', { refresh_token: authSession.refresh_token });
+  if (!session.access_token || !session.refresh_token) return false;
+  saveAuthSession(session);
+  return true;
+}
+async function fetchApi(path, options = {}, retryAuth = true) {
+  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}), ...authHeaders() };
+  const response = await fetch(path, { ...options, headers });
+  if (response.status === 401 && apiConfig.mode === 'supabase' && authSession) {
+    if (retryAuth) {
+      try {
+        if (await refreshAuthSession()) return fetchApi(path, options, false);
+      } catch (error) {
+        showAuthScreen('Could not refresh your session. Check your connection and sign in again.');
+        throw error;
+      }
+    }
+    clearAuthSession();
+    showAuthScreen('Your session expired. Please sign in again.');
+  }
+  return response;
+}
+async function request(path, options = {}) {
+  const response = await fetchApi(path, options);
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'The request could not be completed.');
   return data;
 }
 async function refreshBoard() {
   board = await request('/api/board');
+  $('#app').classList.remove('hidden');
+  authRoot.classList.add('hidden');
+  document.body.classList.remove('auth-mode');
+  document.querySelector('.skip-link').hidden = false;
+  document.body.classList.toggle('onboarding', !board.business && apiConfig.mode === 'supabase');
+  $('#logoutButton').classList.toggle('hidden', apiConfig.mode !== 'supabase');
   audienceOutput = null; offerOutput = null;
   const name = board.business?.name || 'Your business';
   $('#sidebarBusiness').textContent = name;
@@ -66,6 +127,44 @@ async function refreshBoard() {
   const indicator = $('#aiIndicator');
   indicator.innerHTML = `<i></i> ${board.aiConfigured ? 'Gemini + rules' : 'Smart rules'}`;
   render();
+}
+function showAuthScreen(message = '') {
+  document.body.classList.remove('onboarding');
+  document.body.classList.add('auth-mode');
+  document.querySelector('.skip-link').hidden = true;
+  $('#app').classList.add('hidden');
+  authRoot.classList.remove('hidden');
+  authRoot.innerHTML = `<main class="panel auth-card"><div class="brand-mark">M</div><p class="eyebrow">MarketMate AI</p><h1>Your marketing workspace</h1><p>Sign in or create an account to keep your business data private to you.</p><form id="authForm"><div class="field"><label for="authEmail">Email</label><input id="authEmail" name="email" type="email" autocomplete="email" required></div><div class="field"><label for="authPassword">Password</label><input id="authPassword" name="password" type="password" autocomplete="current-password" minlength="8" required></div><div class="auth-actions"><button class="button button-primary" type="submit" name="mode" value="signin">Sign in</button><button class="button button-secondary" type="submit" name="mode" value="signup">Create account</button></div><p class="notice-box" id="authMessage" role="status" ${message ? '' : 'hidden'}>${escapeHtml(message)}</p></form><p class="field-hint">Use a unique password. Supabase handles account credentials; MarketMate never stores your password.</p></main>`;
+  const heading = $('#authRoot h1');
+  heading.tabIndex = -1;
+  heading.focus();
+}
+function showSupabaseSetupScreen() {
+  document.body.classList.add('auth-mode');
+  document.querySelector('.skip-link').hidden = true;
+  $('#app').classList.add('hidden');
+  authRoot.classList.remove('hidden');
+  authRoot.innerHTML = `<main class="panel auth-card"><div class="brand-mark">M</div><p class="eyebrow">Deployment setup</p><h1>Account storage is not configured</h1><p>This deployment requires Supabase Auth and Postgres. Add <code>SUPABASE_URL</code> and <code>SUPABASE_PUBLISHABLE_KEY</code> (or legacy <code>SUPABASE_ANON_KEY</code>) to the Vercel environment, apply the database migration, then redeploy.</p></main>`;
+  const heading = $('#authRoot h1');
+  heading.tabIndex = -1;
+  heading.focus();
+}
+function consumeAuthRedirect() {
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  const accessToken = params.get('access_token');
+  const refreshToken = params.get('refresh_token');
+  if (!accessToken || !refreshToken) return;
+  saveAuthSession({
+    access_token: accessToken,
+    refresh_token: refreshToken,
+    expires_in: Number(params.get('expires_in')) || 3600,
+    token_type: params.get('token_type') || 'bearer'
+  });
+  history.replaceState(null, document.title, `${location.pathname}${location.search}`);
+}
+function onboardingPage() {
+  return `${pageHead('A fresh start', 'Set up your business', 'Your account is private to you. Add the details that will shape your marketing suggestions.')}
+    <section class="panel form-panel"><form id="onboardingForm"><div class="field"><label for="onboardingName">Business name *</label><input id="onboardingName" name="name" required maxlength="80" autocomplete="organization"></div><div class="field-grid"><div class="field"><label for="onboardingCategory">Business type</label><input id="onboardingCategory" name="category" maxlength="80" placeholder="Cafe, retail, services"></div><div class="field"><label for="onboardingLocation">Location</label><input id="onboardingLocation" name="location" maxlength="80" placeholder="City or neighborhood"></div><div class="field full"><label for="onboardingDescription">What do you offer?</label><textarea id="onboardingDescription" name="description" maxlength="500"></textarea></div><div class="field full"><label for="onboardingGoal">Current marketing priority</label><select id="onboardingGoal" name="goal">${['Drive in-store visits', 'Promote a new product', 'Increase online orders', 'Grow repeat purchases', 'Build awareness', 'Collect inquiries'].map(goal => `<option>${goal}</option>`).join('')}</select></div><div class="field"><label for="onboardingChannels">Main channels</label><input id="onboardingChannels" name="channels" maxlength="120" placeholder="Instagram, email"></div><div class="field"><label for="onboardingVoice">Brand voice</label><input id="onboardingVoice" name="voice" maxlength="80" placeholder="Warm and friendly"></div><div class="field"><label for="onboardingMonthlyGoal">Monthly reach target</label><input id="onboardingMonthlyGoal" name="monthly_goal" type="number" min="1" value="5000"></div><div class="field"><label for="onboardingCurrency">Currency</label><select id="onboardingCurrency" name="currency">${['USD', 'CAD', 'GBP', 'EUR', 'AUD', 'INR'].map(currency => `<option>${currency}</option>`).join('')}</select></div></div><button class="button button-primary" type="submit">Create my workspace</button></form></section>`;
 }
 function navigate(page) {
   activePage = pageNames[page] ? page : 'overview';
@@ -211,15 +310,25 @@ function businessPlanPage() {
       <section class="panel feature-card"><h3>How it can earn revenue</h3><div class="steps"><div class="step"><span class="step-num">1</span><div><strong>Free starter</strong><p>Profile, a small number of saved campaigns, and limited content generations to let owners experience the workflow.</p></div></div><div class="step"><span class="step-num">2</span><div><strong>Starter plan (illustrative $9-15/month)</strong><p>Higher generation limits, campaign history, saved brand voice, and richer reports for active businesses.</p></div></div><div class="step"><span class="step-num">3</span><div><strong>Growth plan (illustrative $29-49/month)</strong><p>Multiple locations, team seats, channel integrations, shared reporting, and optional onboarding.</p></div></div></div></section>
       <section class="panel feature-card"><h3>How it compares</h3><div class="table-wrap"><table class="comparison"><thead><tr><th>Alternative</th><th>Strength</th><th>MarketMate focus</th></tr></thead><tbody><tr><td>Social schedulers (e.g. Buffer, Hootsuite)</td><td>Publishing and scheduling posts</td><td>Help decide what to promote and what to say before publishing</td></tr><tr><td>Design and email tools (e.g. Canva, Mailchimp)</td><td>Templates, graphics and email sending</td><td>Decide what to promote and measure it, then hand off to those tools</td></tr><tr><td>General AI chat (e.g. ChatGPT, Gemini)</td><td>Flexible writing from prompts</td><td>Business profile, reusable product context, campaign organization, and result tracking</td></tr><tr><td>Marketing agencies</td><td>Expert strategy and hands-on service</td><td>Lower-cost self-serve support; less bespoke than an agency</td></tr></tbody></table></div><p class="field-hint" style="margin-top:9px">Qualitative comparison of what each category is built for. Prices and features change; verify before external presentation. Illustrative unit economics: 1,000 paying shops at $12 a month is about $144k in annual recurring revenue.</p></section>
       <section class="panel feature-card"><h3>Expansion path</h3><div class="steps"><div class="step"><span class="step-num">1</span><div><strong>Prove the core workflow</strong><p>Test with one local-business segment. Learn which suggestions owners actually use.</p></div></div><div class="step"><span class="step-num">2</span><div><strong>Connect channels and data</strong><p>Add opt-in social publishing and analytics integrations; improve suggestions with consented business data.</p></div></div><div class="step"><span class="step-num">3</span><div><strong>Serve more businesses</strong><p>Add language and industry templates, multi-location support, teams, partner onboarding, and scalable account controls.</p></div></div></div></section>
-      <section class="panel feature-card"><h3>Prototype scope and trust</h3><p>This build uses a local SQLite database. The rule-based engine prices offers from real margins, scores audience fit and analyses results with no key; Gemini wording is optional and server-side. Audience groups are hypotheses, analytics are manually entered, and owners should check offer margins and generated claims before use.</p></section>
+      <section class="panel feature-card"><h3>Prototype scope and trust</h3><p>Local development uses SQLite; configured deployments use Supabase Auth and user-scoped Postgres storage. The rule-based engine prices offers from real margins, scores audience fit and analyses results with no AI key; Gemini wording is optional and server-side. Audience groups are hypotheses, analytics are manually entered, and owners should check offer margins and generated claims before use.</p></section>
     </div>`;
 }
 function settingsPage() {
   const b = board.business;
-  return `${pageHead('Workspace details', 'Business profile', 'Keep your context current so the planner can make more relevant suggestions.', '')}<form id="businessForm" class="grid settings-grid"><section class="panel settings-panel"><h2>Business details</h2><p>Basic information used throughout your workspace.</p><div class="field"><label for="businessName">Business name *</label><input id="businessName" name="name" required value="${escapeHtml(b.name)}"></div><div class="field"><label for="businessCategory">Business type</label><input id="businessCategory" name="category" value="${escapeHtml(b.category)}"></div><div class="field"><label for="businessLocation">Location</label><input id="businessLocation" name="location" value="${escapeHtml(b.location)}"></div><div class="field"><label for="businessDescription">What do you offer?</label><textarea id="businessDescription" name="description">${escapeHtml(b.description)}</textarea></div></section><section class="panel settings-panel"><h2>Marketing preferences</h2><p>Set a practical goal, voice, and channel mix.</p><div class="field"><label for="businessGoal">Current priority</label><input id="businessGoal" name="goal" value="${escapeHtml(b.goal)}"></div><div class="field"><label for="businessChannels">Channels</label><input id="businessChannels" name="channels" value="${escapeHtml(b.channels)}"></div><div class="field"><label for="businessVoice">Brand voice</label><input id="businessVoice" name="voice" value="${escapeHtml(b.voice)}"></div><div class="field-grid"><div class="field"><label for="monthlyGoal">Monthly reach target</label><input id="monthlyGoal" name="monthly_goal" type="number" min="1" value="${Number(b.monthly_goal) || 5000}"></div><div class="field"><label for="currency">Currency code</label><select id="currency" name="currency">${['USD', 'CAD', 'GBP', 'EUR', 'AUD', 'INR'].map(c => `<option ${b.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div></div><button class="button button-primary" type="submit">Save profile</button></section></form><p class="notice">This is a local hackathon prototype with no sign-in. Do not enter sensitive customer data.</p>`;
+  return `${pageHead('Workspace details', 'Business profile', 'Keep your context current so the planner can make more relevant suggestions.', '')}<form id="businessForm" class="grid settings-grid"><section class="panel settings-panel"><h2>Business details</h2><p>Basic information used throughout your workspace.</p><div class="field"><label for="businessName">Business name *</label><input id="businessName" name="name" required value="${escapeHtml(b.name)}"></div><div class="field"><label for="businessCategory">Business type</label><input id="businessCategory" name="category" value="${escapeHtml(b.category)}"></div><div class="field"><label for="businessLocation">Location</label><input id="businessLocation" name="location" value="${escapeHtml(b.location)}"></div><div class="field"><label for="businessDescription">What do you offer?</label><textarea id="businessDescription" name="description">${escapeHtml(b.description)}</textarea></div></section><section class="panel settings-panel"><h2>Marketing preferences</h2><p>Set a practical goal, voice, and channel mix.</p><div class="field"><label for="businessGoal">Current priority</label><input id="businessGoal" name="goal" value="${escapeHtml(b.goal)}"></div><div class="field"><label for="businessChannels">Channels</label><input id="businessChannels" name="channels" value="${escapeHtml(b.channels)}"></div><div class="field"><label for="businessVoice">Brand voice</label><input id="businessVoice" name="voice" value="${escapeHtml(b.voice)}"></div><div class="field-grid"><div class="field"><label for="monthlyGoal">Monthly reach target</label><input id="monthlyGoal" name="monthly_goal" type="number" min="1" value="${Number(b.monthly_goal) || 5000}"></div><div class="field"><label for="currency">Currency code</label><select id="currency" name="currency">${['USD', 'CAD', 'GBP', 'EUR', 'AUD', 'INR'].map(c => `<option ${b.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div></div><button class="button button-primary" type="submit">Save profile</button></section></form><p class="notice">${apiConfig.mode === 'supabase' ? 'Your business data is scoped to your signed-in account.' : 'Local development uses a demo SQLite database.'}</p>`;
 }
 function render() {
   if (!board) return;
+  if (!board.business && apiConfig.mode === 'supabase') {
+    document.body.classList.add('onboarding');
+    $('#sidebar').classList.remove('is-open');
+    contentRoot.innerHTML = onboardingPage();
+    const heading = $('#content h1');
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    return;
+  }
+  document.body.classList.remove('onboarding');
   const views = { overview: overviewPage, campaigns: campaignsPage, planner: plannerPage, studio: studioPage, products: productsPage, audiences: audiencePage, analytics: analyticsPage, 'business-plan': businessPlanPage, settings: settingsPage };
   contentRoot.innerHTML = (views[activePage] || overviewPage)();
   bindPageInputs();
@@ -263,7 +372,8 @@ function productOptions(selected = '') {
 function campaignModal(id = null, prefill = {}) {
   const campaign = board.campaigns.find(c => String(c.id) === String(id)) || {};
   const defaults = { name: '', product_id: board.products[0]?.id || '', goal: 'Drive in-store visits', channel: 'Instagram', start_date: shiftIso(1), end_date: shiftIso(7), audience: '', offer: '', budget: 0, status: 'planned', content: '', notes: '', ...campaign, ...prefill };
-  const body = `<form id="campaignForm" data-id="${id || ''}"><div class="modal-body"><div class="field-grid"><div class="field"><label for="campaignName">Campaign name *</label><input id="campaignName" name="name" required value="${escapeHtml(defaults.name)}" placeholder="e.g. Friday pastry special"></div><div class="field"><label for="campaignProduct">Product or service</label><select id="campaignProduct" name="product_id"><option value="">Choose a product</option>${productOptions(defaults.product_id)}</select></div><div class="field"><label for="campaignGoal">Campaign goal</label><select id="campaignGoal" name="goal">${['Drive in-store visits', 'Promote a new product', 'Increase online orders', 'Grow repeat purchases', 'Build awareness', 'Collect inquiries'].map(x => `<option ${defaults.goal === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div><div class="field"><label for="campaignChannel">Channel</label><select id="campaignChannel" name="channel">${['Instagram', 'Facebook', 'WhatsApp', 'Email', 'In store'].map(x => `<option ${defaults.channel === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div><div class="field"><label for="campaignStart">Start date *</label><input id="campaignStart" type="date" name="start_date" required value="${escapeHtml(defaults.start_date)}"></div><div class="field"><label for="campaignEnd">End date *</label><input id="campaignEnd" type="date" name="end_date" required value="${escapeHtml(defaults.end_date)}"></div><div class="field"><label for="campaignAudience">Potential audience</label><input id="campaignAudience" name="audience" value="${escapeHtml(defaults.audience)}" placeholder="e.g. nearby office workers"></div><div class="field"><label for="campaignBudget">Planned budget</label><input id="campaignBudget" name="budget" type="number" min="0" step="0.01" value="${Number(defaults.budget) || 0}"></div><div class="field full"><label for="campaignOffer">Offer or promotion</label><input id="campaignOffer" name="offer" value="${escapeHtml(defaults.offer)}" placeholder="A bundle, benefit, or discount"></div><div class="field full"><label for="campaignContent">Campaign content</label><textarea id="campaignContent" name="content" placeholder="Write your content or use AI to draft it.">${escapeHtml(defaults.content)}</textarea></div><div class="field full"><label for="campaignNotes">Planning notes</label><textarea id="campaignNotes" name="notes" placeholder="What will you test or remember?">${escapeHtml(defaults.notes)}</textarea></div><div class="field full"><button class="button button-soft" type="button" data-action="draft-campaign-ai">${icon('spark')} Suggest campaign idea and copy</button><span class="field-hint">Suggestions are starting points; review claims, timing, and offer margins.</span></div></div></div><div class="modal-foot"><span class="field-hint">Saved to the local project database.</span><div class="modal-foot-right"><button class="button button-secondary" type="button" data-action="close-modal">Cancel</button><button class="button button-primary" type="submit">${id ? 'Save changes' : 'Save campaign'}</button></div></div></form>`;
+  const savedTo = apiConfig.mode === 'supabase' ? 'Saved to your private workspace.' : 'Saved to the local project database.';
+  const body = `<form id="campaignForm" data-id="${id || ''}"><div class="modal-body"><div class="field-grid"><div class="field"><label for="campaignName">Campaign name *</label><input id="campaignName" name="name" required value="${escapeHtml(defaults.name)}" placeholder="e.g. Friday pastry special"></div><div class="field"><label for="campaignProduct">Product or service</label><select id="campaignProduct" name="product_id"><option value="">Choose a product</option>${productOptions(defaults.product_id)}</select></div><div class="field"><label for="campaignGoal">Campaign goal</label><select id="campaignGoal" name="goal">${['Drive in-store visits', 'Promote a new product', 'Increase online orders', 'Grow repeat purchases', 'Build awareness', 'Collect inquiries'].map(x => `<option ${defaults.goal === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div><div class="field"><label for="campaignChannel">Channel</label><select id="campaignChannel" name="channel">${['Instagram', 'Facebook', 'WhatsApp', 'Email', 'In store'].map(x => `<option ${defaults.channel === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div><div class="field"><label for="campaignStart">Start date *</label><input id="campaignStart" type="date" name="start_date" required value="${escapeHtml(defaults.start_date)}"></div><div class="field"><label for="campaignEnd">End date *</label><input id="campaignEnd" type="date" name="end_date" required value="${escapeHtml(defaults.end_date)}"></div><div class="field"><label for="campaignAudience">Potential audience</label><input id="campaignAudience" name="audience" value="${escapeHtml(defaults.audience)}" placeholder="e.g. nearby office workers"></div><div class="field"><label for="campaignBudget">Planned budget</label><input id="campaignBudget" name="budget" type="number" min="0" step="0.01" value="${Number(defaults.budget) || 0}"></div><div class="field full"><label for="campaignOffer">Offer or promotion</label><input id="campaignOffer" name="offer" value="${escapeHtml(defaults.offer)}" placeholder="A bundle, benefit, or discount"></div><div class="field full"><label for="campaignContent">Campaign content</label><textarea id="campaignContent" name="content" placeholder="Write your content or use AI to draft it.">${escapeHtml(defaults.content)}</textarea></div><div class="field full"><label for="campaignNotes">Planning notes</label><textarea id="campaignNotes" name="notes" placeholder="What will you test or remember?">${escapeHtml(defaults.notes)}</textarea></div><div class="field full"><button class="button button-soft" type="button" data-action="draft-campaign-ai">${icon('spark')} Suggest campaign idea and copy</button><span class="field-hint">Suggestions are starting points; review claims, timing, and offer margins.</span></div></div></div><div class="modal-foot"><span class="field-hint">${savedTo}</span><div class="modal-foot-right"><button class="button button-secondary" type="button" data-action="close-modal">Cancel</button><button class="button button-primary" type="submit">${id ? 'Save changes' : 'Save campaign'}</button></div></div></form>`;
   openModal(id ? 'Edit campaign' : 'Plan a campaign', `Build a practical promotion for ${board.business.name}.`, body, '', true);
 }
 function productModal(id = null) {
@@ -283,10 +393,17 @@ function campaignDetail(id) {
 async function generate(mode, data = {}) {
   return request('/api/generate', { method: 'POST', body: JSON.stringify({ mode, ...data }) });
 }
-function exportCampaigns() {
+async function exportCampaigns() {
+  const response = await fetchApi('/api/export.csv', { headers: { Accept: 'text/csv' } });
+  if (!response.ok) {
+    const data = await response.json();
+    throw new Error(data.error || 'Campaign data could not be exported.');
+  }
+  const url = URL.createObjectURL(await response.blob());
   const link = document.createElement('a');
-  link.href = '/api/export.csv'; link.download = 'marketmate-campaigns.csv';
+  link.href = url; link.download = 'marketmate-campaigns.csv';
   document.body.append(link); link.click(); link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   showToast('Campaign data exported.');
 }
 function formObject(form) { return Object.fromEntries(new FormData(form)); }
@@ -304,6 +421,15 @@ document.addEventListener('click', async event => {
       const sidebar = $('#sidebar');
       const open = sidebar.classList.toggle('is-open');
       button.setAttribute('aria-expanded', String(open));
+      return;
+    }
+    if (action === 'logout') {
+      try {
+        if (authSession?.access_token) await supabaseAuth('logout', {}, authSession.access_token);
+      } finally {
+        clearAuthSession();
+        showAuthScreen();
+      }
       return;
     }
     if (action === 'new-campaign') { campaignModal(); return; }
@@ -364,7 +490,7 @@ document.addEventListener('click', async event => {
     }
     if (action === 'month-back' || action === 'month-forward') { calendarDate.setMonth(calendarDate.getMonth() + (action === 'month-forward' ? 1 : -1)); render(); return; }
     if (action === 'month-today') { calendarDate = new Date(new Date().getFullYear(), new Date().getMonth(), 1); render(); return; }
-    if (action === 'export') { exportCampaigns(); return; }
+    if (action === 'export') { await exportCampaigns(); return; }
   } catch (error) {
     showToast(error.message || 'Something went wrong.', true);
     const draftButton = $('[data-action="draft-campaign-ai"]');
@@ -375,6 +501,35 @@ document.addEventListener('click', async event => {
 document.addEventListener('submit', async event => {
   const form = event.target;
   try {
+    if (form.id === 'authForm') {
+      event.preventDefault();
+      const email = form.elements.email.value.trim();
+      const password = form.elements.password.value;
+      const mode = event.submitter?.value;
+      if (mode === 'signup') {
+        const redirectTo = encodeURIComponent(window.location.origin);
+        const result = await supabaseAuth(`signup?redirect_to=${redirectTo}`, { email, password });
+        const session = result.access_token ? result : result.session;
+        if (!session?.access_token) {
+          showAuthScreen('Account created. Check your email to confirm it, then sign in.');
+          return;
+        }
+        saveAuthSession(session);
+      } else {
+        const session = await supabaseAuth('token?grant_type=password', { email, password });
+        if (!session.access_token || !session.refresh_token) throw new Error('Supabase did not return a valid sign-in session.');
+        saveAuthSession(session);
+      }
+      await refreshBoard();
+      return;
+    }
+    if (form.id === 'onboardingForm') {
+      event.preventDefault();
+      await request('/api/business', { method: 'POST', body: JSON.stringify(formObject(form)) });
+      await refreshBoard();
+      showToast('Business profile created. Add your first product to get started.');
+      return;
+    }
     if (form.id === 'campaignForm') {
       event.preventDefault();
       const data = formObject(form), product = productById(data.product_id);
@@ -432,8 +587,26 @@ document.addEventListener('keydown', event => {
 });
 
 (async function init() {
-  try { await refreshBoard(); }
+  try {
+    apiConfig = await request('/api/public-config');
+    if (apiConfig.mode === 'unconfigured') {
+      showSupabaseSetupScreen();
+      return;
+    }
+    if (apiConfig.mode === 'supabase') {
+      consumeAuthRedirect();
+      if (!authSession) {
+        showAuthScreen();
+        return;
+      }
+    }
+    await refreshBoard();
+  }
   catch (error) {
+    if (apiConfig.mode === 'supabase') {
+      showAuthScreen(error.message);
+      return;
+    }
     contentRoot.innerHTML = `<div class="panel empty"><strong>Could not connect to MarketMate</strong>${escapeHtml(error.message)}<p>Start the app with <code>python3 server.py</code> and reload this page.</p></div>`;
   }
 })();
