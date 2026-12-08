@@ -13,6 +13,7 @@
   <script src="/app.js" defer></script>
 </head>
 <body>
+  <a class="skip-link" href="#content">Skip to main content</a>
   <svg aria-hidden="true" class="icon-library">
     <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
     <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></symbol>
@@ -35,7 +36,7 @@
         <button data-page="planner" aria-label="Planner"><svg><use href="#i-calendar"/></svg><span>Planner</span></button>
         <button data-page="studio" aria-label="Content studio"><svg><use href="#i-spark"/></svg><span>Content studio</span></button>
         <button data-page="products" aria-label="Products & services"><svg><use href="#i-box"/></svg><span>Products</span></button>
-        <button data-page="audiences" aria-label="Audiences"><svg><use href="#i-users"/></svg><span>Audiences</span></button>
+        <button data-page="audiences" aria-label="Audiences and offers"><svg><use href="#i-users"/></svg><span>Audiences &amp; offers</span></button>
         <button data-page="analytics" aria-label="Analytics"><svg><use href="#i-chart"/></svg><span>Analytics</span></button>
         <button data-page="business-plan" aria-label="Business plan"><svg><use href="#i-grid"/></svg><span>Business plan</span></button>
       </nav>
@@ -44,9 +45,9 @@
         <button class="business-chip" data-page="settings"><span class="avatar" id="businessAvatar">B</span><span class="business-chip-copy"><strong id="sidebarBusiness">Business</strong><small>Business profile</small></span><svg class="chip-settings"><use href="#i-settings"/></svg></button>
       </div>
     </aside>
-    <main class="main-area">
-      <header class="topbar"><button class="mobile-menu" data-action="toggle-menu" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false">☰</button><div class="breadcrumb">Workspace <span>/</span> <strong id="breadcrumbTitle">Overview</strong></div><div class="top-actions"><span class="ai-indicator" id="aiIndicator"><i></i> Starter AI</span><button class="icon-button" data-action="export" title="Export campaign data" aria-label="Export campaign data"><svg><use href="#i-download"/></svg></button><button class="icon-button" data-page="settings" title="Business profile" aria-label="Business profile"><svg><use href="#i-settings"/></svg></button></div></header>
-      <section id="content" class="content" aria-live="polite"></section>
+    <main class="main-area" id="main">
+      <header class="topbar"><button class="mobile-menu" data-action="toggle-menu" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false">☰</button><div class="breadcrumb">Workspace <span>/</span> <strong id="breadcrumbTitle">Overview</strong></div><div class="top-actions"><span class="ai-indicator" id="aiIndicator"><i></i> Smart rules</span><button class="icon-button" data-action="export" title="Export campaign data" aria-label="Export campaign data"><svg><use href="#i-download"/></svg></button><button class="icon-button" data-page="settings" title="Business profile" aria-label="Business profile"><svg><use href="#i-settings"/></svg></button></div></header>
+      <section id="content" class="content" tabindex="-1" aria-label="Page content"></section>
     </main>
   </div>
   <div id="modalRoot"></div>

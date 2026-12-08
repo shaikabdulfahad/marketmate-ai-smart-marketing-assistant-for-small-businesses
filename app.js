@@ -7,13 +7,17 @@ let board = null;
 let activePage = 'overview';
 let calendarDate = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
 let studioOutput = null;
+let audienceOutput = null;
+let offerOutput = null;
+let audienceCtx = {};
+let searchTimer = null;
 let studioContext = null;
 let modalTrigger = null;
 
 const pageNames = {
   overview: 'Overview', campaigns: 'Campaigns', planner: 'Campaign planner',
   studio: 'Content studio', products: 'Products & services',
-  audiences: 'Audience ideas', analytics: 'Analytics',
+  audiences: 'Audiences & offers', analytics: 'Analytics',
   'business-plan': 'Business plan', settings: 'Business profile'
 };
 
@@ -24,7 +28,9 @@ function escapeHtml(value = '') {
 }
 function number(value) { return new Intl.NumberFormat('en-US').format(Number(value) || 0); }
 function dollars(value, decimals = 0) {
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency: board?.business?.currency || 'USD', maximumFractionDigits: decimals, minimumFractionDigits: decimals }).format(Number(value) || 0);
+  const options = { style: 'currency', currency: board?.business?.currency || 'USD', maximumFractionDigits: decimals, minimumFractionDigits: decimals };
+  try { return new Intl.NumberFormat('en-US', options).format(Number(value) || 0); }
+  catch { return new Intl.NumberFormat('en-US', { ...options, currency: 'USD' }).format(Number(value) || 0); }
 }
 function localDate(value, options = { month: 'short', day: 'numeric' }) {
   if (!value) return 'Not set';
@@ -53,20 +59,27 @@ async function request(path, options = {}) {
 }
 async function refreshBoard() {
   board = await request('/api/board');
+  audienceOutput = null; offerOutput = null;
   const name = board.business?.name || 'Your business';
   $('#sidebarBusiness').textContent = name;
   $('#businessAvatar').textContent = name.trim().charAt(0).toUpperCase() || 'B';
   const indicator = $('#aiIndicator');
-  indicator.innerHTML = `<i></i> ${board.aiConfigured ? 'Gemini AI' : 'Starter AI'}`;
+  indicator.innerHTML = `<i></i> ${board.aiConfigured ? 'Gemini + rules' : 'Smart rules'}`;
   render();
 }
 function navigate(page) {
   activePage = pageNames[page] ? page : 'overview';
-  document.querySelectorAll('.nav [data-page]').forEach(button => button.classList.toggle('active', button.dataset.page === activePage));
+  document.querySelectorAll('.nav [data-page]').forEach(button => {
+    const current = button.dataset.page === activePage;
+    button.classList.toggle('active', current);
+    if (current) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
+  });
   $('#breadcrumbTitle').textContent = pageNames[activePage];
   $('#sidebar').classList.remove('is-open');
   $('.mobile-menu')?.setAttribute('aria-expanded', 'false');
   render();
+  const heading = $('#content h1');
+  if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
 }
 function kpi(label, value, foot, tint = '') {
   return `<article class="panel kpi ${tint}"><div class="kpi-label">${label}</div><div class="kpi-value">${value}</div><div class="kpi-foot">${foot}</div></article>`;
@@ -83,6 +96,10 @@ function campaignRows(campaigns) {
   </tr>`).join('');
 }
 function sum(key) { return board.campaigns.reduce((total, campaign) => total + (Number(campaign[key]) || 0), 0); }
+function greetingWord() {
+  const hour = new Date().getHours();
+  return hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+}
 function overviewPage() {
   const active = board.campaigns.filter(c => ['active', 'planned'].includes(c.status));
   const reach = sum('reach');
@@ -90,8 +107,9 @@ function overviewPage() {
   const progress = Math.min(100, Math.round((reach / goal) * 100));
   const measured = board.campaigns.filter(c => c.reach > 0);
   const best = measured.slice().sort((a, b) => b.clicks / Math.max(b.reach, 1) - a.clicks / Math.max(a.reach, 1))[0];
+  const signal = board.insights.findings[0] || { title: 'Start with one clear campaign', detail: 'Choose one product and one outcome.', action: 'After your campaign, record results to get a grounded next step.' };
   const greeting = (board.business.name || 'there').split(/[ &]/)[0];
-  return `${pageHead(new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }), `Good morning, ${escapeHtml(greeting)}.`, 'Your small-business marketing, all in one place.', '<button class="button button-primary" data-action="new-campaign"><span class="plus">+</span> Plan a campaign</button>')}
+  return `${pageHead(new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }), `${greetingWord()}, ${escapeHtml(greeting)}.`, 'Your small-business marketing, all in one place.', '<button class="button button-primary" data-action="new-campaign"><span class="plus">+</span> Plan a campaign</button>')}
     <div class="grid kpis">
       ${kpi('People reached', number(reach), '<em>Across recorded campaigns</em>')}
       ${kpi('Customer actions', number(sum('orders')), '<em>Orders entered</em>', 'coral')}
@@ -102,7 +120,7 @@ function overviewPage() {
       <section class="panel"><div class="panel-head"><div><h2>Campaigns in motion</h2><p>Active and upcoming promotions</p></div><button class="text-link" data-page="campaigns">All campaigns →</button></div><div class="table-wrap"><table class="campaign-table"><thead><tr><th>Campaign</th><th>Dates</th><th>Status</th><th>Reach</th><th></th></tr></thead><tbody>${campaignRows(active.slice(0, 5))}</tbody></table></div></section>
       <div class="side-stack">
         <section class="panel goal-card"><div class="goal-top"><div><h2>Monthly reach goal</h2><p>Keep one clear target in view.</p></div><button class="text-link" data-page="settings">Edit</button></div><div class="progress-track"><div class="progress-fill" style="width:${progress}%"></div></div><div class="goal-meta"><span>${number(reach)} reached</span><strong>${progress}%</strong></div><div class="goal-row"><span>Monthly target</span><strong>${number(goal)}</strong></div><button class="button button-secondary" data-page="analytics">Review results</button></section>
-        <section class="insight-card"><div class="insight-label"><span class="spark">${icon('spark')}</span> A useful signal</div><h3>${best ? 'Build on what is working' : 'Start with one clear campaign'}</h3><p>${best ? `${escapeHtml(best.name)} has the highest recorded click-through rate (${(100 * best.clicks / Math.max(1, best.reach)).toFixed(1)}%). Try a similar message in your next campaign.` : 'Choose one product and one outcome. After your campaign, record results to get a grounded next-step suggestion.'}</p></section>
+        <section class="insight-card"><div class="insight-label"><span class="spark">${icon('spark')}</span> A useful signal</div><h3>${escapeHtml(signal.title)}</h3><p>${escapeHtml(signal.detail)} ${escapeHtml(signal.action)}</p></section>
       </div>
     </div><p class="notice">Results are manually entered. Audience and campaign suggestions are hypotheses, not guarantees.</p>`;
 }
@@ -139,37 +157,50 @@ function studioPage() {
   const output = studioOutput;
   return `${pageHead('Make your next post easier', 'Content studio', 'Generate editable copy using your business, product, audience, and channel context.', '')}
     <div class="studio-layout"><form class="panel form-panel" id="studioForm"><h2>Set the context</h2><p>Give the assistant a few useful details.</p><div class="field"><label for="studioProduct">Product or service</label><select name="product_id" id="studioProduct" required>${board.products.map(p => `<option value="${p.id}" ${studioContext?.product_id == p.id ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}</select></div><div class="field"><label for="studioChannel">Channel</label><select name="channel" id="studioChannel">${['Instagram', 'Facebook', 'WhatsApp', 'Email', 'In store'].map(x => `<option ${studioContext?.channel === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div><div class="field"><label for="studioGoal">Goal</label><select name="goal" id="studioGoal">${['Drive in-store visits', 'Promote a new product', 'Increase online orders', 'Grow repeat purchases', 'Build awareness'].map(x => `<option ${studioContext?.goal === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div><div class="field"><label for="studioAudience">Potential audience</label><input id="studioAudience" name="audience" value="${escapeHtml(studioContext?.audience || 'nearby customers')}" placeholder="e.g. nearby families"></div><div class="field"><label for="studioOffer">Offer (optional)</label><input id="studioOffer" name="offer" value="${escapeHtml(studioContext?.offer || '')}" placeholder="e.g. free delivery over $30"></div><button class="button button-primary" type="submit">${icon('spark')} Generate content</button></form>
-    <section class="panel studio-results"><h2>Your draft</h2><p>${output ? `Generated with ${output.source === 'gemini' ? 'Gemini AI' : 'starter templates'}. Review and edit before publishing.` : 'Generated copy will appear here, ready for your review.'}</p>${output ? `<div class="result-copy" id="mainDraft" contenteditable="true" role="textbox" aria-label="Editable caption draft">${escapeHtml(output.text || '')}</div>${(output.variants || []).filter(v => v !== output.text).length ? `<div class="variant-list">${output.variants.filter(v => v !== output.text).map((v, i) => `<button class="variant text-link" data-action="use-variant" data-index="${i}">${escapeHtml(v)}</button>`).join('')}</div>` : ''}<div class="studio-meta"><div class="tag-list">${(output.hashtags || []).map(tag => `<span class="tag">${escapeHtml(tag)}</span>`).join('')}</div><span class="field-hint">${output.source === 'gemini' ? 'AI generated; verify claims.' : 'Local starter suggestion.'}</span></div>${output.warning ? `<p class="notice-box">${escapeHtml(output.warning)}</p>` : ''}<div class="result-actions"><button class="button button-secondary" data-action="copy-draft">Copy text</button><button class="button button-soft" data-action="save-draft-campaign">Use in a campaign</button></div>` : '<div class="empty"><strong>Ready when you are</strong>Choose a product and generate a starting draft.</div>'}</section></div>`;
+    <section class="panel studio-results"><h2>Your draft</h2><p>${output ? `Generated with ${output.source === 'gemini' ? 'Gemini AI' : 'rule-based engine'}. Review and edit before publishing.` : 'Generated copy will appear here, ready for your review.'}</p>${output ? `<div class="result-copy" id="mainDraft" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Editable caption draft">${escapeHtml(output.text || '')}</div>${(output.variants || []).filter(v => v !== output.text).length ? `<div class="variant-list">${output.variants.filter(v => v !== output.text).map((v, i) => `<button class="variant text-link" data-action="use-variant" data-index="${i}">${escapeHtml(v)}</button>`).join('')}</div>` : ''}<div class="studio-meta"><div class="tag-list">${(output.hashtags || []).map(tag => `<span class="tag">${escapeHtml(tag)}</span>`).join('')}</div><span class="field-hint">${output.source === 'gemini' ? 'AI generated; verify claims.' : 'Rule-based suggestion from your data.'}</span></div>${output.subject ? `<p class="field-hint"><strong>Email subject:</strong> ${escapeHtml(output.subject)}</p>` : ''}${output.bestTime ? `<p class="field-hint"><strong>Timing:</strong> ${escapeHtml(output.bestTime)}</p>` : ''}${output.warning ? `<p class="notice-box">${escapeHtml(output.warning)}</p>` : ''}<div class="result-actions"><button class="button button-secondary" data-action="copy-draft">Copy text</button><button class="button button-soft" data-action="save-draft-campaign">Use in a campaign</button></div>` : '<div class="empty"><strong>Ready when you are</strong>Choose a product and generate a starting draft.</div>'}</section></div>`;
+}
+function riskTag(risk) {
+  const label = { low: 'Low margin risk', medium: 'Medium margin risk', high: 'High margin risk', unknown: 'Needs cost data' }[risk] || 'Review margin';
+  return `<span class="risk ${escapeHtml(risk)}">${label}</span>`;
 }
 function audiencePage() {
-  const stored = studioOutput?.mode === 'audiences' ? studioOutput : null;
-  const segments = stored?.segments || [
-    { name: 'Nearby first-timers', description: `People close to ${board.business.location || 'your business'} who may be looking for a convenient ${board.business.category || 'local business'} option.`, message: 'Introduce one popular product with a clear reason to try it.' },
-    { name: 'Returning regulars', description: 'Existing customers who may respond to a new item, seasonal reminder, or loyalty reward.', message: 'Thank customers and give them a simple reason to come back.' },
-    { name: 'Occasion-led shoppers', description: 'People planning a treat, gift, gathering, or seasonal purchase.', message: 'Show the product, price, ordering details, and timing.' }
-  ];
-  const offers = studioOutput?.mode === 'offers' ? studioOutput.offers : null;
-  return `${pageHead('Ideas to test, not customer records', 'Audience ideas', 'Explore likely customer groups, message angles, and promotion options.', `<button class="button button-primary" data-action="generate-audiences">${icon('spark')} Refresh ideas</button><button class="button button-secondary" data-action="generate-offers">${icon('spark')} Suggest offers</button>`)}<div class="notice-box">These are potential audience hypotheses based on your business details. They are not verified demographic data or identified customers.</div><div class="grid audience-grid">${segments.map((s, i) => `<article class="panel audience-card"><div class="audience-icon">${['↗', '⌂', '✦'][i % 3]}</div><h3>${escapeHtml(s.name)}</h3><p>${escapeHtml(s.description)}</p><small>MESSAGE ANGLE · ${escapeHtml(s.message)}</small></article>`).join('')}</div>${offers ? `<section class="panel" style="margin-top:14px"><div class="panel-head"><div><h2>Offer ideas</h2><p>Review margins and terms before use</p></div></div><div class="grid card-grid" style="padding:14px">${offers.map(offer => `<article class="panel feature-card"><h3>${escapeHtml(offer.name)}</h3><p>${escapeHtml(offer.details)}</p><small class="field-hint">${escapeHtml(offer.marginNote)}</small></article>`).join('')}</div></section>` : ''}${stored ? `<p class="notice">Suggestion source: ${stored.source === 'gemini' ? 'Gemini AI' : 'starter templates'}.</p>` : ''}`;
+  const defaults = board.defaults || {};
+  const product = productById(audienceCtx.product_id || defaults.productId) || board.products[0] || null;
+  const goal = audienceCtx.goal || defaults.goal || 'Drive in-store visits';
+  const segmentData = audienceOutput || defaults.audiences || { segments: [] };
+  const offerData = offerOutput || defaults.offers || { offers: [] };
+  const goals = ['Drive in-store visits', 'Promote a new product', 'Increase online orders', 'Grow repeat purchases', 'Build awareness', 'Collect inquiries'];
+  const controls = product ? `<form class="panel form-panel inline-form" id="audienceForm"><div class="field"><label for="audProduct">Product or service</label><select id="audProduct">${board.products.map(p => `<option value="${p.id}" ${String(p.id) === String(product.id) ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}</select></div><div class="field"><label for="audGoal">Goal</label><select id="audGoal">${goals.map(g => `<option ${g === goal ? 'selected' : ''}>${g}</option>`).join('')}</select></div><button class="button button-primary" type="submit">${icon('spark')} Update ideas</button></form>` : '<div class="panel empty"><strong>Add a product first</strong>Audience and offer ideas are built around your products.</div>';
+  const segments = (segmentData.segments || []).map(s => `<article class="panel audience-card"><div class="audience-top"><h3>${escapeHtml(s.name)}</h3><span class="tag">Hypothesis</span></div><div class="score-row"><span>Fit score</span><strong>${Number(s.score) || 0}/100</strong></div><div class="meter" role="img" aria-label="Fit score ${Number(s.score) || 0} out of 100"><span style="width:${Math.min(100, Number(s.score) || 0)}%"></span></div><p>${escapeHtml(s.description || '')}</p><ul class="why-list">${(s.why || []).map(w => `<li>${escapeHtml(w)}</li>`).join('')}</ul><dl class="seg-facts"><div><dt>Best channel</dt><dd>${escapeHtml(s.channel || '')}</dd></div><div><dt>Message angle</dt><dd>${escapeHtml(s.message || '')}</dd></div><div><dt>How to check it</dt><dd>${escapeHtml(s.validate || '')}</dd></div></dl></article>`).join('');
+  const offers = (offerData.offers || []).map(o => `<article class="panel feature-card offer-card ${o.recommended ? 'recommended' : ''}"><div class="audience-top"><h3>${escapeHtml(o.name)}</h3>${o.recommended ? '<span class="tag rec">Recommended</span>' : ''}</div><p>${escapeHtml(o.details)}</p>${riskTag(o.risk)}<small class="field-hint">${escapeHtml(o.marginNote || '')}</small></article>`).join('');
+  const calc = product && Number(product.price) > 0 && Number(product.cost) > 0 ? `<section class="panel calc"><div class="panel-head"><div><h2>Discount safety check</h2><p>Try a discount on ${escapeHtml(product.name)} and see what is left.</p></div></div><div class="calc-body"><label for="discountRange">Discount: <output id="discountOut">10%</output></label><input type="range" id="discountRange" min="0" max="50" step="1" value="10" data-price="${Number(product.price)}" data-cost="${Number(product.cost)}" data-cap="${Number(offerData.maxSafeDiscount) || 0}" aria-describedby="calcResult"><p id="calcResult" class="calc-result" role="status"></p></div></section>` : '';
+  return `${pageHead('Ideas to test, not customer records', 'Audiences & offers', 'Rule-based customer groups and margin-checked offers, built from your own business details and results.', '')}${controls}
+    <div class="notice-box">Audience groups are hypotheses scored from your business details and past campaigns. They are not verified demographic data or identified customers.</div>
+    <h2 class="section-title" id="audResults" tabindex="-1">Likely customer groups</h2><div class="grid audience-grid">${segments}</div>
+    <h2 class="section-title">Promotional offers</h2><div class="grid card-grid">${offers}</div>${calc}
+    <p class="notice">Suggestion source: ${(audienceOutput?.source || 'local-rules') === 'gemini' ? 'Rule-based scoring with Gemini wording' : 'rule-based engine'}. Offer maths always comes from your price and cost.</p>`;
 }
 function recommendations() {
-  const measured = board.campaigns.filter(c => Number(c.reach) > 0);
-  if (measured.length < 2) return 'Record results for at least two campaigns to compare performance. Treat early patterns as directional, not proof of cause.';
-  const ranked = measured.slice().sort((a, b) => b.clicks / Math.max(1, b.reach) - a.clicks / Math.max(1, a.reach));
-  const best = ranked[0], low = ranked.at(-1);
-  return `<strong>${escapeHtml(best.name)}</strong> has the higher recorded click-through rate (${(100 * best.clicks / Math.max(1, best.reach)).toFixed(1)}%) than <strong>${escapeHtml(low.name)}</strong> (${(100 * low.clicks / Math.max(1, low.reach)).toFixed(1)}%). Consider testing a similar call to action in one new campaign. This comparison is directional, not proof of cause.`;
+  const findings = (board.insights.findings || []).slice(0, 4);
+  if (!findings.length) return '<p>Plan and record a campaign to get a grounded next step.</p>';
+  return `<ul class="findings">${findings.map(f => `<li class="finding ${escapeHtml(f.level)}"><strong>${escapeHtml(f.title)}</strong><span>${escapeHtml(f.detail)}</span><em>Next step: ${escapeHtml(f.action)}</em></li>`).join('')}</ul><p class="field-hint">${escapeHtml(board.insights.note)}</p>`;
 }
 function analyticsPage() {
-  const reach = sum('reach'), clicks = sum('clicks'), orders = sum('orders'), spend = sum('spend');
-  const ctr = reach ? 100 * clicks / reach : 0, conversion = clicks ? 100 * orders / clicks : 0, cpo = orders ? spend / orders : 0;
-  const measured = board.campaigns.filter(c => c.reach > 0).slice(-6), maxReach = Math.max(1, ...measured.map(c => c.reach));
-  const points = measured.map((c, i) => `${30 + i * (540 / Math.max(measured.length - 1, 1))},${175 - c.reach / maxReach * 135}`).join(' ');
-  const area = measured.length ? `M 30 180 L ${points} L ${30 + (measured.length - 1) * (540 / Math.max(measured.length - 1, 1))} 180 Z` : '';
+  const ins = board.insights, t = ins.totals;
+  const measured = ins.campaigns.filter(c => c.reach > 0).slice(-6);
+  const maxReach = Math.max(1, ...measured.map(c => c.reach));
+  const slot = 540 / Math.max(measured.length, 1), barWidth = Math.min(64, slot * 0.6);
+  const bars = measured.map((c, i) => { const h = c.reach / maxReach * 135, x = 30 + i * slot + (slot - barWidth) / 2; return `<rect x="${x}" y="${175 - h}" width="${barWidth}" height="${h}" rx="4" class="chart-bar"/><text x="${x + barWidth / 2}" y="198" text-anchor="middle" class="chart-label">${escapeHtml(c.name.slice(0, 12))}</text>`; }).join('');
+  const rows = measured.map(c => `<tr><th scope="row">${escapeHtml(c.name)}${c.reliable ? '' : ' <span class="tag">Small sample</span>'}</th><td>${escapeHtml(c.channel)}</td><td>${number(c.reach)}</td><td>${c.ctr.toFixed(1)}%</td><td>${number(c.orders)}</td><td>${c.conversion.toFixed(1)}%</td><td>${c.cpo === null ? '—' : dollars(c.cpo, 2)}</td></tr>`).join('');
+  const channelRows = ins.channels.map(c => `<tr><th scope="row">${escapeHtml(c.channel)}</th><td>${c.campaigns}</td><td>${number(c.reach)}</td><td>${c.ctr.toFixed(1)}%</td><td>${c.cpo === null ? '—' : dollars(c.cpo, 2)}</td></tr>`).join('');
   return `${pageHead('Learn from the numbers', 'Analytics', 'A transparent view of results entered for your campaigns.', '<button class="button button-secondary" data-action="export">' + icon('download') + ' Export data</button>')}
-    <div class="notice-box">Metrics below are manually entered or seeded demo data. No social accounts are connected, and these figures are not platform-verified.</div>
-    <div class="grid kpis">${kpi('Reach', number(reach), 'Recorded across campaigns')}${kpi('Click-through rate', `${ctr.toFixed(1)}%`, `${number(clicks)} clicks ÷ reach`, 'coral')}${kpi('Order conversion', `${conversion.toFixed(1)}%`, `${number(orders)} orders ÷ clicks`, 'gold')}${kpi('Cost per order', orders ? dollars(cpo, 2) : '—', orders ? `${dollars(spend)} entered spend` : 'Record orders and spend', 'blue')}</div>
-    <div class="grid analytics-grid"><section class="panel"><div class="panel-head"><div><h2>Campaign reach</h2><p>Recorded reach by campaign</p></div></div><div class="chart-wrap"><svg class="chart-svg" viewBox="0 0 600 205" preserveAspectRatio="none" role="img" aria-label="Campaign reach chart"><defs><linearGradient id="areaFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#6caa7d" stop-opacity=".25"/><stop offset="1" stop-color="#6caa7d" stop-opacity="0"/></linearGradient></defs><path d="M30 180H580M30 135H580M30 90H580M30 45H580" stroke="#edf0ed"/>${measured.length ? `<path d="${area}" class="chart-area"/><polyline points="${points}" class="chart-line"/>${measured.map((c, i) => `<circle cx="${30 + i * (540 / Math.max(measured.length - 1, 1))}" cy="${175 - c.reach / maxReach * 135}" r="4" class="chart-dot"/><text x="${30 + i * (540 / Math.max(measured.length - 1, 1))}" y="198" text-anchor="middle" class="chart-label">${escapeHtml(c.name.slice(0, 10))}</text>`).join('')}` : '<text x="300" y="105" text-anchor="middle" class="chart-label">Results appear after you record them</text>'}</svg></div></section>
-    <section class="panel"><div class="panel-head"><div><h2>Performance summary</h2><p>Across campaigns with results</p></div></div><div class="metric-list"><div class="metric-line"><span>People reached</span><strong>${number(reach)}</strong></div><div class="metric-line"><span>Clicks or inquiries</span><strong>${number(clicks)}</strong></div><div class="metric-line"><span>Orders</span><strong>${number(orders)}</strong></div><div class="metric-line"><span>Spend entered</span><strong>${dollars(spend)}</strong></div><div class="metric-line"><span>Campaigns with results</span><strong>${measured.length}</strong></div></div></section></div>
-    <section class="panel" style="margin-top:14px"><div class="panel-head"><div><h2>What to try next</h2><p>Suggestion grounded in the results currently recorded</p></div><button class="text-link" data-action="refresh-insight">Ask AI to review</button></div><div class="recommendation" id="recommendationText">${recommendations()}</div></section>`;
+    <div class="notice-box">Metrics are manually entered or seeded demo data. No social accounts are connected, so these figures are not platform-verified.</div>
+    <div class="grid kpis">${kpi('Reach', number(t.reach), 'Recorded across campaigns')}${kpi('Click-through rate', `${t.ctr.toFixed(1)}%`, `${number(t.clicks)} clicks ÷ reach`, 'coral')}${kpi('Order conversion', `${t.conversion.toFixed(1)}%`, `${number(t.orders)} orders ÷ clicks`, 'gold')}${kpi('Cost per order', t.cpo === null ? '—' : dollars(t.cpo, 2), t.cpo === null ? 'Record orders and spend' : `${dollars(t.spend)} entered spend`, 'blue')}</div>
+    <div class="grid analytics-grid"><section class="panel"><div class="panel-head"><div><h2>Campaign reach</h2><p>Recorded reach by campaign (values are in the table below)</p></div></div><div class="chart-wrap"><svg class="chart-svg" viewBox="0 0 600 205" role="img" aria-label="Bar chart of recorded reach for ${measured.length} campaigns. Exact values are in the table below."><path d="M30 180H580M30 135H580M30 90H580M30 45H580" stroke="#dfe5e1"/>${measured.length ? bars : '<text x="300" y="105" text-anchor="middle" class="chart-label">Results appear after you record them</text>'}</svg></div></section>
+    <section class="panel"><div class="panel-head"><div><h2>Reach goal</h2><p>Against your monthly target</p></div></div><div class="metric-list"><div class="metric-line"><span>People reached</span><strong>${number(t.reach)}</strong></div><div class="metric-line"><span>Monthly target</span><strong>${number(ins.monthlyGoal)}</strong></div><div class="metric-line"><span>Progress</span><strong>${ins.reachProgress}%</strong></div><div class="metric-line"><span>Spend entered</span><strong>${dollars(t.spend)}</strong></div><div class="metric-line"><span>Campaigns with results</span><strong>${measured.length}</strong></div></div></section></div>
+    <section class="panel" style="margin-top:14px"><div class="panel-head"><div><h2>Campaign comparison</h2><p>Click rate, conversion and cost per order</p></div></div><div class="table-wrap"><table class="campaign-table"><caption class="sr-only">Results by campaign</caption><thead><tr><th scope="col">Campaign</th><th scope="col">Channel</th><th scope="col">Reach</th><th scope="col">Click rate</th><th scope="col">Orders</th><th scope="col">Conversion</th><th scope="col">Cost / order</th></tr></thead><tbody>${rows || '<tr><td colspan="7"><div class="empty">No results recorded yet.</div></td></tr>'}</tbody></table></div></section>
+    ${ins.channels.length ? `<section class="panel" style="margin-top:14px"><div class="panel-head"><div><h2>Channel breakdown</h2><p>Where your results come from</p></div></div><div class="table-wrap"><table class="campaign-table"><caption class="sr-only">Results by channel</caption><thead><tr><th scope="col">Channel</th><th scope="col">Campaigns</th><th scope="col">Reach</th><th scope="col">Click rate</th><th scope="col">Cost / order</th></tr></thead><tbody>${channelRows}</tbody></table></div></section>` : ''}
+    <section class="panel" style="margin-top:14px"><div class="panel-head"><div><h2>What to try next</h2><p>Suggestions computed from the results recorded</p></div><button class="text-link" data-action="refresh-insight">Ask AI to summarise</button></div><div class="recommendation" id="recommendationText">${recommendations()}</div><p id="aiSummary" class="notice-box" role="status" hidden></p></section>`;
 }
 function businessPlanPage() {
   return `${pageHead('The product behind the planner', 'Business plan', 'A concise business case for MarketMate AI, aligned to the hackathon brief.', '')}
@@ -177,10 +208,10 @@ function businessPlanPage() {
     <div class="grid business-grid" style="margin-top:14px">
       <article class="panel feature-card"><h3>Who it serves</h3><p>Owner-operated cafes and restaurants, neighborhood retail, salons and studios, home-based sellers, and independent service providers. The first customer is an owner who markets on social channels but has limited time, budget, or marketing confidence.</p></article>
       <article class="panel feature-card"><h3>Customer benefit</h3><p>One guided workspace for deciding what to promote, writing a first draft, planning a campaign, entering results, and choosing a next test. It reduces setup friction; it does not promise guaranteed sales.</p></article>
-      <section class="panel feature-card"><h3>How it can earn revenue</h3><div class="steps"><div class="step"><span class="step-num">1</span><div><strong>Free starter</strong><p>Profile, a small number of saved campaigns, and limited content generations to let owners experience the workflow.</p></div></div><div class="step"><span class="step-num">2</span><div><strong>Affordable monthly plan</strong><p>Higher generation limits, campaign history, saved brand voice, and richer reports for active businesses.</p></div></div><div class="step"><span class="step-num">3</span><div><strong>Growth plan</strong><p>Multiple locations, team seats, channel integrations, shared reporting, and optional onboarding.</p></div></div></div></section>
-      <section class="panel feature-card"><h3>How it compares</h3><div class="table-wrap"><table class="comparison"><thead><tr><th>Alternative</th><th>Strength</th><th>MarketMate focus</th></tr></thead><tbody><tr><td>Social schedulers</td><td>Publishing and scheduling posts</td><td>Help decide what to promote and what to say before publishing</td></tr><tr><td>General AI chat</td><td>Flexible writing from prompts</td><td>Business profile, reusable product context, campaign organization, and result tracking</td></tr><tr><td>Marketing agencies</td><td>Expert strategy and hands-on service</td><td>Lower-cost self-serve support; less bespoke than an agency</td></tr></tbody></table></div><p class="field-hint" style="margin-top:9px">Category-level comparison. Validate named competitor features and pricing before external presentation.</p></section>
+      <section class="panel feature-card"><h3>How it can earn revenue</h3><div class="steps"><div class="step"><span class="step-num">1</span><div><strong>Free starter</strong><p>Profile, a small number of saved campaigns, and limited content generations to let owners experience the workflow.</p></div></div><div class="step"><span class="step-num">2</span><div><strong>Starter plan (illustrative $9-15/month)</strong><p>Higher generation limits, campaign history, saved brand voice, and richer reports for active businesses.</p></div></div><div class="step"><span class="step-num">3</span><div><strong>Growth plan (illustrative $29-49/month)</strong><p>Multiple locations, team seats, channel integrations, shared reporting, and optional onboarding.</p></div></div></div></section>
+      <section class="panel feature-card"><h3>How it compares</h3><div class="table-wrap"><table class="comparison"><thead><tr><th>Alternative</th><th>Strength</th><th>MarketMate focus</th></tr></thead><tbody><tr><td>Social schedulers (e.g. Buffer, Hootsuite)</td><td>Publishing and scheduling posts</td><td>Help decide what to promote and what to say before publishing</td></tr><tr><td>Design and email tools (e.g. Canva, Mailchimp)</td><td>Templates, graphics and email sending</td><td>Decide what to promote and measure it, then hand off to those tools</td></tr><tr><td>General AI chat (e.g. ChatGPT, Gemini)</td><td>Flexible writing from prompts</td><td>Business profile, reusable product context, campaign organization, and result tracking</td></tr><tr><td>Marketing agencies</td><td>Expert strategy and hands-on service</td><td>Lower-cost self-serve support; less bespoke than an agency</td></tr></tbody></table></div><p class="field-hint" style="margin-top:9px">Qualitative comparison of what each category is built for. Prices and features change; verify before external presentation. Illustrative unit economics: 1,000 paying shops at $12 a month is about $144k in annual recurring revenue.</p></section>
       <section class="panel feature-card"><h3>Expansion path</h3><div class="steps"><div class="step"><span class="step-num">1</span><div><strong>Prove the core workflow</strong><p>Test with one local-business segment. Learn which suggestions owners actually use.</p></div></div><div class="step"><span class="step-num">2</span><div><strong>Connect channels and data</strong><p>Add opt-in social publishing and analytics integrations; improve suggestions with consented business data.</p></div></div><div class="step"><span class="step-num">3</span><div><strong>Serve more businesses</strong><p>Add language and industry templates, multi-location support, teams, partner onboarding, and scalable account controls.</p></div></div></div></section>
-      <section class="panel feature-card"><h3>Prototype scope and trust</h3><p>This build uses a local SQLite database. Gemini generation is optional and server-side; starter templates keep the demo usable without a key. Audience groups are hypotheses, analytics are manually entered, and owners should check offer margins and generated claims before use.</p></section>
+      <section class="panel feature-card"><h3>Prototype scope and trust</h3><p>This build uses a local SQLite database. The rule-based engine prices offers from real margins, scores audience fit and analyses results with no key; Gemini wording is optional and server-side. Audience groups are hypotheses, analytics are manually entered, and owners should check offer margins and generated claims before use.</p></section>
     </div>`;
 }
 function settingsPage() {
@@ -193,18 +224,35 @@ function render() {
   contentRoot.innerHTML = (views[activePage] || overviewPage)();
   bindPageInputs();
 }
+function updateDiscountCheck() {
+  const range = $('#discountRange');
+  if (!range) return;
+  const price = Number(range.dataset.price), cost = Number(range.dataset.cost), cap = Number(range.dataset.cap), pct = Number(range.value);
+  const after = price * (1 - pct / 100), margin = after - cost;
+  $('#discountOut').textContent = `${pct}%`;
+  const verdict = margin <= 0 ? 'You would lose money on every sale.' : pct > cap ? `Above the safe limit of ${cap}%: you would keep less than half of your usual margin.` : `Within the safe limit of ${cap}%.`;
+  const box = $('#calcResult');
+  box.textContent = `New price ${dollars(after, 2)}. Margin per sale ${dollars(margin, 2)}${after > 0 ? ` (${(100 * margin / after).toFixed(0)}% of the price)` : ''}. ${verdict}`;
+  box.className = `calc-result ${margin <= 0 ? 'bad' : pct > cap ? 'warn' : 'ok'}`;
+}
 function bindPageInputs() {
   const search = $('#campaignSearch');
-  if (search) search.addEventListener('input', () => { const selection = search.selectionStart; render(); const next = $('#campaignSearch'); next.focus(); next.setSelectionRange(selection, selection); });
+  if (search) search.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { const selection = search.selectionStart; render(); const next = $('#campaignSearch'); next.focus(); next.setSelectionRange(selection, selection); }, 150);
+  });
+  updateDiscountCheck();
   const filter = $('#campaignFilter');
   if (filter) filter.addEventListener('change', () => render());
 }
 function openModal(title, subtitle, body, footer = '', wide = false) {
   modalTrigger = document.activeElement;
+  $('#app').inert = true;
   modalRoot.innerHTML = `<div class="modal-backdrop" data-action="modal-backdrop"><section class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-head"><div><h2 id="modal-title" tabindex="-1">${escapeHtml(title)}</h2><p>${escapeHtml(subtitle)}</p></div><button class="close-button" data-action="close-modal" aria-label="Close">${icon('close')}</button></div>${body}${footer}</section></div>`;
   setTimeout(() => $('#modal-title')?.focus(), 0);
 }
 function closeModal() {
+  $('#app').inert = false;
   modalRoot.innerHTML = '';
   if (modalTrigger?.isConnected) modalTrigger.focus();
   modalTrigger = null;
@@ -222,25 +270,23 @@ function productModal(id = null) {
   const product = board.products.find(p => String(p.id) === String(id));
   const defaults = product || { name: '', category: '', price: 0, cost: 0, differentiator: '', description: '' };
   const body = `<form id="productForm" data-id="${id || ''}"><div class="modal-body"><div class="field"><label for="productName">Product or service name *</label><input id="productName" name="name" required placeholder="e.g. Seasonal lunch box" value="${escapeHtml(defaults.name)}"></div><div class="field-grid"><div class="field"><label for="productCategory">Category</label><input id="productCategory" name="category" placeholder="Food, retail, service" value="${escapeHtml(defaults.category)}"></div><div class="field"><label for="productPrice">Selling price</label><input id="productPrice" name="price" type="number" min="0" step="0.01" value="${Number(defaults.price) || 0}"></div><div class="field"><label for="productCost">Unit cost (optional)</label><input id="productCost" name="cost" type="number" min="0" step="0.01" value="${Number(defaults.cost) || 0}"></div><div class="field"><label for="productDifferentiator">What makes it special?</label><input id="productDifferentiator" name="differentiator" placeholder="Locally sourced, made to order..." value="${escapeHtml(defaults.differentiator)}"></div></div><div class="field"><label for="productDescription">Description</label><textarea id="productDescription" name="description" placeholder="What's included? Who is it for?">${escapeHtml(defaults.description)}</textarea></div></div><div class="modal-foot"><span class="field-hint">Cost is used only for a basic margin estimate.</span><div class="modal-foot-right"><button class="button button-secondary" type="button" data-action="close-modal">Cancel</button><button class="button button-primary" type="submit">${id ? 'Save changes' : 'Save product'}</button></div></div></form>`;
-  openModal('Add a product or service', 'Build a useful, reusable catalog for campaign planning.', body);
+  openModal(id ? 'Edit product or service' : 'Add a product or service', 'Build a useful, reusable catalog for campaign planning.', body);
 }
 function campaignDetail(id) {
   const c = board.campaigns.find(item => String(item.id) === String(id));
   if (!c) return;
-  const body = `<div class="modal-body"><div class="detail-grid"><section class="detail-box"><h3>Campaign content</h3><p>${escapeHtml(c.content || 'No content draft yet.')}</p></section><section class="detail-box"><h3>Plan details</h3><div class="detail-meta"><div><span>Status</span><strong>${statusTag(c.status)}</strong></div><div><span>Goal</span><strong>${escapeHtml(c.goal)}</strong></div><div><span>Product</span><strong>${escapeHtml(c.product_name || 'Not selected')}</strong></div><div><span>Channel</span><strong>${escapeHtml(c.channel)}</strong></div><div><span>Audience</span><strong>${escapeHtml(c.audience || 'Not specified')}</strong></div><div><span>Budget</span><strong>${dollars(c.budget)}</strong></div><div><span>Offer</span><strong>${escapeHtml(c.offer || 'None')}</strong></div><div><span>Dates</span><strong>${localDate(c.start_date)} – ${localDate(c.end_date)}</strong></div></div></section></div><section class="detail-box" style="margin-top:12px"><h3>Record campaign results <span class="field-hint">(manual entry)</span></h3><form id="resultsForm" data-id="${c.id}"><div class="field-grid"><div class="field"><label>Reach</label><input name="reach" type="number" min="0" value="${Number(c.reach) || 0}"></div><div class="field"><label>Clicks or inquiries</label><input name="clicks" type="number" min="0" value="${Number(c.clicks) || 0}"></div><div class="field"><label>Orders</label><input name="orders" type="number" min="0" value="${Number(c.orders) || 0}"></div><div class="field"><label>Actual spend</label><input name="spend" type="number" min="0" step="0.01" value="${Number(c.spend) || 0}"></div></div><button class="button button-soft" type="submit">Save results</button></form></section><p class="notice">Metrics are manually entered; no social accounts are connected.</p></div>`;
+  const body = `<div class="modal-body"><div class="detail-grid"><section class="detail-box"><h3>Campaign content</h3><p>${escapeHtml(c.content || 'No content draft yet.')}</p></section><section class="detail-box"><h3>Plan details</h3><div class="detail-meta"><div><span>Status</span><strong>${statusTag(c.status)}</strong></div><div><span>Goal</span><strong>${escapeHtml(c.goal)}</strong></div><div><span>Product</span><strong>${escapeHtml(c.product_name || 'Not selected')}</strong></div><div><span>Channel</span><strong>${escapeHtml(c.channel)}</strong></div><div><span>Audience</span><strong>${escapeHtml(c.audience || 'Not specified')}</strong></div><div><span>Budget</span><strong>${dollars(c.budget)}</strong></div><div><span>Offer</span><strong>${escapeHtml(c.offer || 'None')}</strong></div><div><span>Dates</span><strong>${localDate(c.start_date)} – ${localDate(c.end_date)}</strong></div></div></section></div><section class="detail-box" style="margin-top:12px"><h3>Record campaign results <span class="field-hint">(manual entry)</span></h3><form id="resultsForm" data-id="${c.id}"><div class="field-grid"><div class="field"><label for="res-reach">Reach</label><input id="res-reach" name="reach" type="number" min="0" value="${Number(c.reach) || 0}"></div><div class="field"><label for="res-clicks">Clicks or inquiries</label><input id="res-clicks" name="clicks" type="number" min="0" value="${Number(c.clicks) || 0}"></div><div class="field"><label for="res-orders">Orders</label><input id="res-orders" name="orders" type="number" min="0" value="${Number(c.orders) || 0}"></div><div class="field"><label for="res-spend">Actual spend</label><input id="res-spend" name="spend" type="number" min="0" step="0.01" value="${Number(c.spend) || 0}"></div></div><button class="button button-soft" type="submit">Save results</button></form></section><p class="notice">Metrics are manually entered; no social accounts are connected.</p></div>`;
   const nextStatus = c.status === 'completed' ? 'active' : 'completed';
   const footer = `<div class="modal-foot"><button class="button button-danger" data-action="delete-campaign" data-id="${c.id}">Delete</button><div class="modal-foot-right"><button class="button button-secondary" data-action="toggle-status" data-id="${c.id}" data-status="${nextStatus}">Mark ${nextStatus}</button><button class="button button-primary" data-action="edit-campaign" data-id="${c.id}">Edit campaign</button></div></div>`;
   openModal(c.name, `${c.channel} · ${localDate(c.start_date)} – ${localDate(c.end_date)}`, body, footer, true);
 }
-async function generate(mode, data) {
-  return request('/api/generate', { method: 'POST', body: JSON.stringify({ mode, business: board.business, ...data }) });
+async function generate(mode, data = {}) {
+  return request('/api/generate', { method: 'POST', body: JSON.stringify({ mode, ...data }) });
 }
 function exportCampaigns() {
-  const headers = ['Campaign', 'Product', 'Goal', 'Channel', 'Start', 'End', 'Status', 'Audience', 'Offer', 'Reach', 'Clicks', 'Orders', 'Spend'];
-  const rows = board.campaigns.map(c => [c.name, c.product_name, c.goal, c.channel, c.start_date, c.end_date, c.status, c.audience, c.offer, c.reach, c.clicks, c.orders, c.spend]);
-  const csv = [headers, ...rows].map(row => row.map(value => `"${String(value ?? '').replaceAll('"', '""')}"`).join(',')).join('\n');
-  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
-  const link = document.createElement('a'); link.href = url; link.download = 'marketmate-campaigns.csv'; link.click(); URL.revokeObjectURL(url);
+  const link = document.createElement('a');
+  link.href = '/api/export.csv'; link.download = 'marketmate-campaigns.csv';
+  document.body.append(link); link.click(); link.remove();
   showToast('Campaign data exported.');
 }
 function formObject(form) { return Object.fromEntries(new FormData(form)); }
@@ -281,37 +327,26 @@ document.addEventListener('click', async event => {
       closeModal(); await refreshBoard(); showToast(`Campaign marked ${button.dataset.status}.`); return;
     }
     if (action === 'draft-campaign-ai') {
-      const form = $('#campaignForm'), data = formObject(form), product = productById(data.product_id);
+      const form = $('#campaignForm'), data = formObject(form);
       button.disabled = true; button.textContent = 'Creating suggestion…';
-      const result = await generate('campaign', { product: product || { name: data.product_name || '' }, goal: data.goal, channel: data.channel, audience: data.audience, offer: data.offer });
-      $('#campaignName').value ||= result.idea || 'New campaign idea';
+      const result = await generate('campaign', { product_id: data.product_id, goal: data.goal, channel: data.channel, audience: data.audience, offer: data.offer });
+      $('#campaignName').value ||= (result.idea || 'New campaign idea').slice(0, 100);
       $('#campaignAudience').value ||= result.audience || '';
       $('#campaignOffer').value ||= result.offer || '';
       $('#campaignContent').value = result.content || '';
+      if (!form.dataset.id && result.suggestedStart) { $('#campaignStart').value = result.suggestedStart; $('#campaignEnd').value = result.suggestedEnd; }
+      const reasons = Array.isArray(result.reasoning) ? result.reasoning.join(' ') : String(result.reasoning || '');
+      if (reasons) $('#campaignNotes').value ||= reasons.slice(0, 500);
       button.disabled = false; button.innerHTML = `${icon('spark')} Suggest campaign idea and copy`;
-      showToast(result.warning || `Campaign idea drafted with ${result.source === 'gemini' ? 'Gemini' : 'starter templates'}.`); return;
-    }
-    if (action === 'generate-offers') {
-      button.disabled = true; button.textContent = 'Generating…';
-      const product = board.products[0] || {};
-      try {
-        studioOutput = { ...(await generate('offers', { product, productName: product.name })), mode: 'offers' };
-      } finally {
-        button.disabled = false;
-        button.innerHTML = `${icon('spark')} Suggest offers`;
-      }
-      navigate('audiences'); return;
-    }
-    if (action === 'generate-audiences') {
-      button.disabled = true; button.textContent = 'Generating…';
-      const product = board.products[0] || {};
-      studioOutput = { ...(await generate('audiences', { product, productName: product.name })), mode: 'audiences' };
-      navigate('audiences'); return;
+      showToast(result.warning || `Campaign idea drafted with ${result.source === 'gemini' ? 'Gemini wording' : 'the rule-based engine'}.`); return;
     }
     if (action === 'refresh-insight') {
-      const output = await generate('insights', { campaigns: board.campaigns.map(({ name, reach, clicks, orders, spend, goal }) => ({ name, reach, clicks, orders, spend, goal })) });
-      $('#recommendationText').textContent = output.text || 'Record results to build a useful comparison.';
-      if (output.warning) showToast(output.warning); else showToast(`Review based on ${output.source === 'gemini' ? 'Gemini' : 'recorded'} data.`); return;
+      button.disabled = true;
+      const output = await generate('insights');
+      const box = $('#aiSummary');
+      box.textContent = output.text || 'Record results to build a useful comparison.'; box.hidden = false;
+      button.disabled = false;
+      showToast(output.warning || 'Summary updated.'); return;
     }
     if (action === 'use-variant') {
       const other = studioOutput?.variants?.filter(v => v !== studioOutput.text) || [];
@@ -365,17 +400,36 @@ document.addEventListener('submit', async event => {
       event.preventDefault(); const data = formObject(form);
       await request('/api/business', { method: 'POST', body: JSON.stringify(data) }); await refreshBoard(); showToast('Business profile saved.'); return;
     }
+    if (form.id === 'audienceForm') {
+      event.preventDefault();
+      audienceCtx = { product_id: $('#audProduct').value, goal: $('#audGoal').value };
+      const submit = form.querySelector('[type="submit"]'); submit.disabled = true; submit.textContent = 'Updating…';
+      [audienceOutput, offerOutput] = await Promise.all([generate('audiences', audienceCtx), generate('offers', audienceCtx)]);
+      render(); $('#audResults')?.focus(); return;
+    }
     if (form.id === 'studioForm') {
       event.preventDefault(); studioContext = formObject(form);
       const product = productById(studioContext.product_id);
       const button = form.querySelector('[type="submit"]'); button.disabled = true; button.textContent = 'Writing a draft…';
-      studioOutput = { ...(await generate('content', { ...studioContext, product: product || {}, productName: product?.name || '' })), mode: 'content' };
+      studioOutput = { ...(await generate('content', studioContext)), mode: 'content' };
       render(); if (studioOutput.warning) showToast(studioOutput.warning); return;
     }
-  } catch (error) { showToast(error.message || 'Could not save your changes.', true); }
+  } catch (error) { showToast(error.message || 'Could not save your changes.', true); if (['studioForm', 'audienceForm'].includes(form.id)) render(); }
 });
 
-document.addEventListener('keydown', event => { if (event.key === 'Escape') closeModal(); });
+document.addEventListener('input', event => { if (event.target.id === 'discountRange') updateDiscountCheck(); });
+
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') { if ($('.modal')) closeModal(); return; }
+  if (event.key !== 'Tab') return;
+  const modal = $('.modal');
+  if (!modal) return;
+  const focusable = [...modal.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(el => !el.disabled && el.offsetParent !== null);
+  if (!focusable.length) return;
+  const first = focusable[0], last = focusable.at(-1);
+  if (event.shiftKey && (document.activeElement === first || document.activeElement === $('#modal-title'))) { event.preventDefault(); last.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+});
 
 (async function init() {
   try { await refreshBoard(); }
