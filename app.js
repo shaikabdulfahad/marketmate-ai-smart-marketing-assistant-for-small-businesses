@@ -173,6 +173,11 @@ function onboardingPage() {
   return `${pageHead('A fresh start', 'Set up your business', 'Your account is private to you. Add the details that will shape your marketing suggestions.')}
     <section class="panel form-panel"><form id="onboardingForm"><div class="field"><label for="onboardingName">Business name *</label><input id="onboardingName" name="name" required maxlength="80" autocomplete="organization"></div><div class="field-grid"><div class="field"><label for="onboardingCategory">Business type</label><input id="onboardingCategory" name="category" maxlength="80" placeholder="Cafe, retail, services"></div><div class="field"><label for="onboardingLocation">Location</label><input id="onboardingLocation" name="location" maxlength="80" placeholder="City or neighborhood"></div><div class="field full"><label for="onboardingDescription">What do you offer?</label><textarea id="onboardingDescription" name="description" maxlength="500"></textarea></div><div class="field full"><label for="onboardingGoal">Current marketing priority</label><select id="onboardingGoal" name="goal">${['Drive in-store visits', 'Promote a new product', 'Increase online orders', 'Grow repeat purchases', 'Build awareness', 'Collect inquiries'].map(goal => `<option>${goal}</option>`).join('')}</select></div><div class="field"><label for="onboardingChannels">Main channels</label><input id="onboardingChannels" name="channels" maxlength="120" placeholder="Instagram, email"></div><div class="field"><label for="onboardingVoice">Brand voice</label><input id="onboardingVoice" name="voice" maxlength="80" placeholder="Warm and friendly"></div><div class="field"><label for="onboardingMonthlyGoal">Monthly reach target</label><input id="onboardingMonthlyGoal" name="monthly_goal" type="number" min="1" value="5000"></div><div class="field"><label for="onboardingCurrency">Currency</label><select id="onboardingCurrency" name="currency">${['USD', 'CAD', 'GBP', 'EUR', 'AUD', 'INR'].map(currency => `<option>${currency}</option>`).join('')}</select></div></div><button class="button button-primary" type="submit">Create my workspace</button></form></section>`;
 }
+function closeMobileNav() {
+  $('#sidebar').classList.remove('is-open');
+  $('.nav-backdrop').classList.add('hidden');
+  $('.mobile-menu')?.setAttribute('aria-expanded', 'false');
+}
 function navigate(page) {
   activePage = pageNames[page] ? page : 'overview';
   document.querySelectorAll('.nav [data-page]').forEach(button => {
@@ -181,8 +186,7 @@ function navigate(page) {
     if (current) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
   });
   $('#breadcrumbTitle').textContent = pageNames[activePage];
-  $('#sidebar').classList.remove('is-open');
-  $('.mobile-menu')?.setAttribute('aria-expanded', 'false');
+  closeMobileNav();
   render();
   const heading = $('#content h1');
   if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
@@ -428,9 +432,11 @@ document.addEventListener('click', async event => {
     if (action === 'toggle-menu') {
       const sidebar = $('#sidebar');
       const open = sidebar.classList.toggle('is-open');
+      $('.nav-backdrop').classList.toggle('hidden', !open);
       button.setAttribute('aria-expanded', String(open));
       return;
     }
+    if (action === 'close-menu') { closeMobileNav(); return; }
     if (action === 'logout') {
       if (demoMode) { showAuthScreen(); return; }
       try {
@@ -592,7 +598,11 @@ document.addEventListener('submit', async event => {
 document.addEventListener('input', event => { if (event.target.id === 'discountRange') updateDiscountCheck(); });
 
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') { if ($('.modal')) closeModal(); return; }
+  if (event.key === 'Escape') {
+    if ($('.modal')) closeModal();
+    else if ($('#sidebar').classList.contains('is-open')) closeMobileNav();
+    return;
+  }
   if (event.key !== 'Tab') return;
   const modal = $('.modal');
   if (!modal) return;
