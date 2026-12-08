@@ -16,7 +16,11 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 ROOT = Path(__file__).resolve().parent
-DB_PATH = Path(os.environ.get("MARKETMATE_DB", ROOT / "marketmate.sqlite3"))
+if os.environ.get("VERCEL"):
+    DEFAULT_DB_PATH = Path("/tmp/marketmate.sqlite3")
+else:
+    DEFAULT_DB_PATH = ROOT / "marketmate.sqlite3"
+DB_PATH = Path(os.environ.get("MARKETMATE_DB", DEFAULT_DB_PATH))
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 HOST = os.environ.get("MARKETMATE_HOST", "127.0.0.1")
@@ -385,6 +389,151 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         print(f"[{self.log_date_time_string()}] {fmt % args}")
+
+
+def app(environ, start_response):
+    """Small WSGI adapter for hosted serverless Python runtimes."""
+    initialize()
+    path = environ.get("PATH_INFO", "/")
+    method = environ.get("REQUEST_METHOD", "GET")
+
+    def respond(status, payload, content_type="application/json; charset=utf-8"):
+        body = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        status_text = "200 OK" if status == 200 else "201 Created" if status == 201 else "400 Bad Request" if status == 400 else "404 Not Found" if status == 404 else "429 Too Many Requests" if status == 429 else "500 Internal Server Error"
+        headers = [
+            ("Content-Type", content_type),
+            ("Content-Length", str(len(body))),
+            ("Cache-Control", "no-store" if content_type.startswith("application/json") else "no-cache"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("X-Frame-Options", "DENY"),
+            ("Referrer-Policy", "strict-origin-when-cross-origin"),
+        ]
+        start_response(status_text, headers)
+        return [body]
+
+    if method == "HEAD":
+        candidate = ROOT / ("index.html" if path == "/" else path.lstrip("/"))
+        if candidate.is_file() and candidate.parent == ROOT:
+            start_response("200 OK", [("Content-Length", str(candidate.stat().st_size)), ("X-Content-Type-Options", "nosniff")])
+            return [b""]
+        return respond(404, {"error": "Not found"})
+
+    if method == "GET":
+        if path == "/api/health":
+            return respond(200, {"ok": True, "aiConfigured": bool(GEMINI_KEY)})
+        if path == "/api/board":
+            return respond(200, get_board())
+        relative = "index.html" if path == "/" else path.lstrip("/")
+        candidate = (ROOT / relative).resolve()
+        if candidate.parent == ROOT and candidate.name in {"index.html", "app.js", "styles.css"} and candidate.is_file():
+            content_type = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
+            return respond(200, candidate.read_bytes(), content_type)
+        return respond(404, {"error": "Not found"})
+
+    try:
+        length = int(environ.get("CONTENT_LENGTH") or 0)
+        raw = environ["wsgi.input"].read(length) if length else b"{}"
+        data = json.loads(raw.decode("utf-8") or "{}")
+
+        if method == "POST" and path == "/api/business":
+            allowed = {"name", "category", "location", "description", "goal", "channels", "voice", "monthly_goal", "currency"}
+            values = {key: data[key] for key in allowed if key in data}
+            if not str(values.get("name", "")).strip():
+                return respond(400, {"error": "Business name is required."})
+            with connect() as db:
+                db.execute(f"UPDATE business SET {','.join(f'{key}=?' for key in values)} WHERE id=1", [values[key] for key in values])
+            return respond(200, get_board()["business"])
+
+        if method == "POST" and path == "/api/products":
+            if not str(data.get("name", "")).strip():
+                return respond(400, {"error": "Product name is required."})
+            with connect() as db:
+                cursor = db.execute("INSERT INTO products (name,category,description,price,cost,differentiator,created_at) VALUES (?,?,?,?,?,?,?)", (
+                    data["name"].strip(), data.get("category", ""), data.get("description", ""),
+                    max(0, float(data.get("price") or 0)), max(0, float(data.get("cost") or 0)),
+                    data.get("differentiator", ""), datetime.now(timezone.utc).isoformat()))
+                product = row_dict(db.execute("SELECT * FROM products WHERE id=?", (cursor.lastrowid,)).fetchone())
+            return respond(201, product)
+
+        if method == "PUT" and path.startswith("/api/products/"):
+            product_id = int(path.rsplit("/", 1)[-1])
+            if not str(data.get("name", "")).strip():
+                return respond(400, {"error": "Product name is required."})
+            with connect() as db:
+                cursor = db.execute("UPDATE products SET name=?,category=?,description=?,price=?,cost=?,differentiator=? WHERE id=?", (
+                    data["name"].strip(), data.get("category", ""), data.get("description", ""),
+                    max(0, float(data.get("price") or 0)), max(0, float(data.get("cost") or 0)),
+                    data.get("differentiator", ""), product_id))
+                if cursor.rowcount == 0:
+                    return respond(404, {"error": "Product not found."})
+                product = row_dict(db.execute("SELECT * FROM products WHERE id=?", (product_id,)).fetchone())
+            return respond(200, product)
+
+        if method == "POST" and path == "/api/campaigns":
+            start = date.fromisoformat(data["start_date"])
+            end = date.fromisoformat(data["end_date"])
+            if not str(data.get("name", "")).strip() or end < start:
+                return respond(400, {"error": "Valid campaign name and dates are required."})
+            product_id = data.get("product_id") or None
+            product_name = data.get("product_name", "")
+            with connect() as db:
+                if product_id:
+                    product = db.execute("SELECT name FROM products WHERE id=?", (product_id,)).fetchone()
+                    if product:
+                        product_name = product["name"]
+                cursor = db.execute("INSERT INTO campaigns (name,product_id,product_name,goal,channel,start_date,end_date,audience,offer,budget,status,content,notes,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+                    data["name"].strip(), product_id, product_name, data.get("goal", ""), data.get("channel", "Instagram"),
+                    start.isoformat(), end.isoformat(), data.get("audience", ""), data.get("offer", ""),
+                    max(0, float(data.get("budget") or 0)), data.get("status", "planned"), data.get("content", ""),
+                    data.get("notes", ""), datetime.now(timezone.utc).isoformat()))
+                campaign = row_dict(db.execute("SELECT * FROM campaigns WHERE id=?", (cursor.lastrowid,)).fetchone())
+            return respond(201, campaign)
+
+        if method == "PUT" and path.startswith("/api/campaigns/"):
+            campaign_id = int(path.rsplit("/", 1)[-1])
+            start = date.fromisoformat(data["start_date"])
+            end = date.fromisoformat(data["end_date"])
+            if not str(data.get("name", "")).strip() or end < start:
+                return respond(400, {"error": "Valid campaign name and dates are required."})
+            with connect() as db:
+                cursor = db.execute("UPDATE campaigns SET name=?,goal=?,channel=?,start_date=?,end_date=?,audience=?,offer=?,budget=?,status=?,content=?,notes=? WHERE id=?", (
+                    data["name"].strip(), data.get("goal", ""), data.get("channel", "Instagram"), start.isoformat(), end.isoformat(),
+                    data.get("audience", ""), data.get("offer", ""), max(0, float(data.get("budget") or 0)),
+                    data.get("status", "planned"), data.get("content", ""), data.get("notes", ""), campaign_id))
+                if cursor.rowcount == 0:
+                    return respond(404, {"error": "Campaign not found."})
+                campaign = row_dict(db.execute("SELECT * FROM campaigns WHERE id=?", (campaign_id,)).fetchone())
+            return respond(200, campaign)
+
+        if method == "POST" and path.startswith("/api/results/"):
+            campaign_id = int(path.rsplit("/", 1)[-1])
+            with connect() as db:
+                cursor = db.execute("UPDATE campaigns SET reach=?,clicks=?,orders=?,spend=? WHERE id=?", (
+                    max(0, float(data.get("reach") or 0)), max(0, float(data.get("clicks") or 0)),
+                    max(0, float(data.get("orders") or 0)), max(0, float(data.get("spend") or 0)), campaign_id))
+                if cursor.rowcount == 0:
+                    return respond(404, {"error": "Campaign not found."})
+            return respond(200, {"ok": True})
+
+        if method == "POST" and path == "/api/generate":
+            mode = data.get("mode", "content")
+            if mode not in {"content", "campaign", "audiences", "offers", "insights"}:
+                return respond(400, {"error": "Unknown generation mode."})
+            return respond(200, generate_with_gemini(mode, data))
+
+        if method == "DELETE":
+            table = "products" if path.startswith("/api/products/") else "campaigns" if path.startswith("/api/campaigns/") else None
+            if table:
+                item_id = int(path.rsplit("/", 1)[-1])
+                with connect() as db:
+                    cursor = db.execute(f"DELETE FROM {table} WHERE id=?", (item_id,))
+                if cursor.rowcount == 0:
+                    return respond(404, {"error": "Item not found."})
+                return respond(200, {"ok": True})
+
+        return respond(404, {"error": "Not found"})
+    except (ValueError, TypeError, json.JSONDecodeError, KeyError) as error:
+        return respond(400, {"error": f"Invalid request: {error}"})
 
 
 if __name__ == "__main__":
