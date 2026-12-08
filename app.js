@@ -528,6 +528,15 @@ document.addEventListener('submit', async event => {
       const email = form.elements.email.value.trim();
       const password = form.elements.password.value;
       const mode = event.submitter?.value;
+      const buttons = [...form.querySelectorAll('button[type="submit"]')];
+      form.setAttribute('aria-busy', 'true');
+      const authMessage = $('#authMessage');
+      authMessage.hidden = true;
+      authMessage.classList.remove('auth-error');
+      buttons.forEach(button => {
+        button.disabled = true;
+        if (button.value === mode) button.textContent = mode === 'signup' ? 'Creating account…' : 'Signing in…';
+      });
       if (mode === 'signup') {
         const redirectTo = encodeURIComponent(window.location.origin);
         const result = await supabaseAuth(`signup?redirect_to=${redirectTo}`, { email, password });
@@ -592,7 +601,25 @@ document.addEventListener('submit', async event => {
       studioOutput = { ...(await generate('content', studioContext)), mode: 'content' };
       render(); if (studioOutput.warning) showToast(studioOutput.warning); return;
     }
-  } catch (error) { showToast(error.message || 'Could not save your changes.', true); if (['studioForm', 'audienceForm'].includes(form.id)) render(); }
+  } catch (error) {
+    if (form.id === 'authForm') {
+      const message = $('#authMessage');
+      if (message) {
+        message.textContent = error.message || 'Could not complete authentication. Please try again.';
+        message.hidden = false;
+        message.classList.add('auth-error');
+      }
+      const currentForm = $('#authForm');
+      currentForm?.removeAttribute('aria-busy');
+      currentForm?.querySelectorAll('button[type="submit"]').forEach(button => {
+        button.disabled = false;
+        button.textContent = button.value === 'signup' ? 'Create account' : 'Sign in';
+      });
+      return;
+    }
+    showToast(error.message || 'Could not save your changes.', true);
+    if (['studioForm', 'audienceForm'].includes(form.id)) render();
+  }
 });
 
 document.addEventListener('input', event => { if (event.target.id === 'discountRange') updateDiscountCheck(); });

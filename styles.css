@@ -36,6 +36,7 @@ body.auth-mode{min-height:100vh;display:grid;place-items:center;padding:24px}
 .auth-card>p:not(.eyebrow){color:var(--muted);font-size:12px;line-height:1.55}
 .auth-card .eyebrow{margin-bottom:6px}
 .auth-card .notice-box{margin:12px 0 0}
+.auth-card .notice-box.auth-error{color:#8e3828;background:#fff0eb;border-color:#f0cfc5}
 .auth-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .auth-back{width:100%;margin-top:12px}
 .auth-card .field-hint{display:block;margin-top:14px}
