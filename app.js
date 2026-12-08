@@ -8,6 +8,7 @@ let activePage = 'overview';
 let calendarDate = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
 let studioOutput = null;
 let studioContext = null;
+let modalTrigger = null;
 
 const pageNames = {
   overview: 'Overview', campaigns: 'Campaigns', planner: 'Campaign planner',
@@ -64,6 +65,7 @@ function navigate(page) {
   document.querySelectorAll('.nav [data-page]').forEach(button => button.classList.toggle('active', button.dataset.page === activePage));
   $('#breadcrumbTitle').textContent = pageNames[activePage];
   $('#sidebar').classList.remove('is-open');
+  $('.mobile-menu')?.setAttribute('aria-expanded', 'false');
   render();
 }
 function kpi(label, value, foot, tint = '') {
@@ -129,7 +131,7 @@ function productsPage() {
   const products = board.products;
   const cards = products.length ? products.map(p => {
     const margin = Number(p.price) - Number(p.cost);
-    return `<article class="panel product-card"><div class="product-top"><div><h3>${escapeHtml(p.name)}</h3><p>${escapeHtml(p.description || 'Add a description to help tailor content.')}</p></div><div class="card-actions"><span class="product-category">${escapeHtml(p.category || 'Product')}</span><button class="small-action" data-action="delete-product" data-id="${p.id}" aria-label="Delete ${escapeHtml(p.name)}">×</button></div></div><div class="product-price"><strong>${dollars(p.price, 2)}</strong><span class="product-margin">${Number(p.cost) ? `${dollars(margin, 2)} estimated unit margin` : 'Add cost to estimate margin'}</span></div>${p.differentiator ? `<div class="subline">${escapeHtml(p.differentiator)}</div>` : ''}</article>`;
+    return `<article class="panel product-card"><div class="product-top"><div><h3>${escapeHtml(p.name)}</h3><p>${escapeHtml(p.description || 'Add a description to help tailor content.')}</p></div><div class="card-actions"><span class="product-category">${escapeHtml(p.category || 'Product')}</span><button class="small-action" data-action="edit-product" data-id="${p.id}" aria-label="Edit ${escapeHtml(p.name)}">Edit</button><button class="small-action" data-action="delete-product" data-id="${p.id}" aria-label="Delete ${escapeHtml(p.name)}">×</button></div></div><div class="product-price"><strong>${dollars(p.price, 2)}</strong><span class="product-margin">${Number(p.cost) ? `${dollars(margin, 2)} estimated unit margin` : 'Add cost to estimate margin'}</span></div>${p.differentiator ? `<div class="subline">${escapeHtml(p.differentiator)}</div>` : ''}</article>`;
   }).join('') : '<div class="panel empty"><strong>No products yet</strong>Add a product or service to use it in campaigns.</div>';
   return `${pageHead('Your offer, clearly described', 'Products & services', 'Manage the details that make content and campaign suggestions useful.', '<button class="button button-primary" data-action="new-product"><span class="plus">+</span> Add product</button>')}<div class="card-grid">${cards}</div><p class="notice">Costs and margin estimates are private business inputs. Review every offer idea against your real costs.</p>`;
 }
@@ -146,7 +148,8 @@ function audiencePage() {
     { name: 'Returning regulars', description: 'Existing customers who may respond to a new item, seasonal reminder, or loyalty reward.', message: 'Thank customers and give them a simple reason to come back.' },
     { name: 'Occasion-led shoppers', description: 'People planning a treat, gift, gathering, or seasonal purchase.', message: 'Show the product, price, ordering details, and timing.' }
   ];
-  return `${pageHead('Ideas to test, not customer records', 'Audience ideas', 'Explore likely customer groups and give each message a reason to matter.', '<button class="button button-primary" data-action="generate-audiences">' + icon('spark') + ' Refresh audience ideas</button>')}<div class="notice-box">These are potential audience hypotheses based on your business details. They are not verified demographic data or identified customers.</div><div class="grid audience-grid">${segments.map((s, i) => `<article class="panel audience-card"><div class="audience-icon">${['↗', '⌂', '✦'][i % 3]}</div><h3>${escapeHtml(s.name)}</h3><p>${escapeHtml(s.description)}</p><small>MESSAGE ANGLE · ${escapeHtml(s.message)}</small></article>`).join('')}</div>${stored ? `<p class="notice">Suggestion source: ${stored.source === 'gemini' ? 'Gemini AI' : 'starter templates'}.</p>` : ''}`;
+  const offers = studioOutput?.mode === 'offers' ? studioOutput.offers : null;
+  return `${pageHead('Ideas to test, not customer records', 'Audience ideas', 'Explore likely customer groups, message angles, and promotion options.', `<button class="button button-primary" data-action="generate-audiences">${icon('spark')} Refresh ideas</button><button class="button button-secondary" data-action="generate-offers">${icon('spark')} Suggest offers</button>`)}<div class="notice-box">These are potential audience hypotheses based on your business details. They are not verified demographic data or identified customers.</div><div class="grid audience-grid">${segments.map((s, i) => `<article class="panel audience-card"><div class="audience-icon">${['↗', '⌂', '✦'][i % 3]}</div><h3>${escapeHtml(s.name)}</h3><p>${escapeHtml(s.description)}</p><small>MESSAGE ANGLE · ${escapeHtml(s.message)}</small></article>`).join('')}</div>${offers ? `<section class="panel" style="margin-top:14px"><div class="panel-head"><div><h2>Offer ideas</h2><p>Review margins and terms before use</p></div></div><div class="grid card-grid" style="padding:14px">${offers.map(offer => `<article class="panel feature-card"><h3>${escapeHtml(offer.name)}</h3><p>${escapeHtml(offer.details)}</p><small class="field-hint">${escapeHtml(offer.marginNote)}</small></article>`).join('')}</div></section>` : ''}${stored ? `<p class="notice">Suggestion source: ${stored.source === 'gemini' ? 'Gemini AI' : 'starter templates'}.</p>` : ''}`;
 }
 function recommendations() {
   const measured = board.campaigns.filter(c => Number(c.reach) > 0);
@@ -197,9 +200,15 @@ function bindPageInputs() {
   if (filter) filter.addEventListener('change', () => render());
 }
 function openModal(title, subtitle, body, footer = '', wide = false) {
-  modalRoot.innerHTML = `<div class="modal-backdrop" data-action="modal-backdrop"><section class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}"><div class="modal-head"><div><h2>${escapeHtml(title)}</h2><p>${escapeHtml(subtitle)}</p></div><button class="close-button" data-action="close-modal" aria-label="Close">${icon('close')}</button></div>${body}${footer}</section></div>`;
+  modalTrigger = document.activeElement;
+  modalRoot.innerHTML = `<div class="modal-backdrop" data-action="modal-backdrop"><section class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-head"><div><h2 id="modal-title" tabindex="-1">${escapeHtml(title)}</h2><p>${escapeHtml(subtitle)}</p></div><button class="close-button" data-action="close-modal" aria-label="Close">${icon('close')}</button></div>${body}${footer}</section></div>`;
+  setTimeout(() => $('#modal-title')?.focus(), 0);
 }
-function closeModal() { modalRoot.innerHTML = ''; }
+function closeModal() {
+  modalRoot.innerHTML = '';
+  if (modalTrigger?.isConnected) modalTrigger.focus();
+  modalTrigger = null;
+}
 function productOptions(selected = '') {
   return board.products.map(p => `<option value="${p.id}" ${String(selected) === String(p.id) ? 'selected' : ''}>${escapeHtml(p.name)} · ${dollars(p.price, 2)}</option>`).join('');
 }
@@ -209,8 +218,10 @@ function campaignModal(id = null, prefill = {}) {
   const body = `<form id="campaignForm" data-id="${id || ''}"><div class="modal-body"><div class="field-grid"><div class="field"><label for="campaignName">Campaign name *</label><input id="campaignName" name="name" required value="${escapeHtml(defaults.name)}" placeholder="e.g. Friday pastry special"></div><div class="field"><label for="campaignProduct">Product or service</label><select id="campaignProduct" name="product_id"><option value="">Choose a product</option>${productOptions(defaults.product_id)}</select></div><div class="field"><label for="campaignGoal">Campaign goal</label><select id="campaignGoal" name="goal">${['Drive in-store visits', 'Promote a new product', 'Increase online orders', 'Grow repeat purchases', 'Build awareness', 'Collect inquiries'].map(x => `<option ${defaults.goal === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div><div class="field"><label for="campaignChannel">Channel</label><select id="campaignChannel" name="channel">${['Instagram', 'Facebook', 'WhatsApp', 'Email', 'In store'].map(x => `<option ${defaults.channel === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div><div class="field"><label for="campaignStart">Start date *</label><input id="campaignStart" type="date" name="start_date" required value="${escapeHtml(defaults.start_date)}"></div><div class="field"><label for="campaignEnd">End date *</label><input id="campaignEnd" type="date" name="end_date" required value="${escapeHtml(defaults.end_date)}"></div><div class="field"><label for="campaignAudience">Potential audience</label><input id="campaignAudience" name="audience" value="${escapeHtml(defaults.audience)}" placeholder="e.g. nearby office workers"></div><div class="field"><label for="campaignBudget">Planned budget</label><input id="campaignBudget" name="budget" type="number" min="0" step="0.01" value="${Number(defaults.budget) || 0}"></div><div class="field full"><label for="campaignOffer">Offer or promotion</label><input id="campaignOffer" name="offer" value="${escapeHtml(defaults.offer)}" placeholder="A bundle, benefit, or discount"></div><div class="field full"><label for="campaignContent">Campaign content</label><textarea id="campaignContent" name="content" placeholder="Write your content or use AI to draft it.">${escapeHtml(defaults.content)}</textarea></div><div class="field full"><label for="campaignNotes">Planning notes</label><textarea id="campaignNotes" name="notes" placeholder="What will you test or remember?">${escapeHtml(defaults.notes)}</textarea></div><div class="field full"><button class="button button-soft" type="button" data-action="draft-campaign-ai">${icon('spark')} Suggest campaign idea and copy</button><span class="field-hint">Suggestions are starting points; review claims, timing, and offer margins.</span></div></div></div><div class="modal-foot"><span class="field-hint">Saved to the local project database.</span><div class="modal-foot-right"><button class="button button-secondary" type="button" data-action="close-modal">Cancel</button><button class="button button-primary" type="submit">${id ? 'Save changes' : 'Save campaign'}</button></div></div></form>`;
   openModal(id ? 'Edit campaign' : 'Plan a campaign', `Build a practical promotion for ${board.business.name}.`, body, '', true);
 }
-function productModal() {
-  const body = `<form id="productForm"><div class="modal-body"><div class="field"><label for="productName">Product or service name *</label><input id="productName" name="name" required placeholder="e.g. Seasonal lunch box"></div><div class="field-grid"><div class="field"><label for="productCategory">Category</label><input id="productCategory" name="category" placeholder="Food, retail, service"></div><div class="field"><label for="productPrice">Selling price</label><input id="productPrice" name="price" type="number" min="0" step="0.01" value="0"></div><div class="field"><label for="productCost">Unit cost (optional)</label><input id="productCost" name="cost" type="number" min="0" step="0.01" value="0"></div><div class="field"><label for="productDifferentiator">What makes it special?</label><input id="productDifferentiator" name="differentiator" placeholder="Locally sourced, made to order..."></div></div><div class="field"><label for="productDescription">Description</label><textarea id="productDescription" name="description" placeholder="What's included? Who is it for?"></textarea></div></div><div class="modal-foot"><span class="field-hint">Cost is used only for a basic margin estimate.</span><div class="modal-foot-right"><button class="button button-secondary" type="button" data-action="close-modal">Cancel</button><button class="button button-primary" type="submit">Save product</button></div></div></form>`;
+function productModal(id = null) {
+  const product = board.products.find(p => String(p.id) === String(id));
+  const defaults = product || { name: '', category: '', price: 0, cost: 0, differentiator: '', description: '' };
+  const body = `<form id="productForm" data-id="${id || ''}"><div class="modal-body"><div class="field"><label for="productName">Product or service name *</label><input id="productName" name="name" required placeholder="e.g. Seasonal lunch box" value="${escapeHtml(defaults.name)}"></div><div class="field-grid"><div class="field"><label for="productCategory">Category</label><input id="productCategory" name="category" placeholder="Food, retail, service" value="${escapeHtml(defaults.category)}"></div><div class="field"><label for="productPrice">Selling price</label><input id="productPrice" name="price" type="number" min="0" step="0.01" value="${Number(defaults.price) || 0}"></div><div class="field"><label for="productCost">Unit cost (optional)</label><input id="productCost" name="cost" type="number" min="0" step="0.01" value="${Number(defaults.cost) || 0}"></div><div class="field"><label for="productDifferentiator">What makes it special?</label><input id="productDifferentiator" name="differentiator" placeholder="Locally sourced, made to order..." value="${escapeHtml(defaults.differentiator)}"></div></div><div class="field"><label for="productDescription">Description</label><textarea id="productDescription" name="description" placeholder="What's included? Who is it for?">${escapeHtml(defaults.description)}</textarea></div></div><div class="modal-foot"><span class="field-hint">Cost is used only for a basic margin estimate.</span><div class="modal-foot-right"><button class="button button-secondary" type="button" data-action="close-modal">Cancel</button><button class="button button-primary" type="submit">${id ? 'Save changes' : 'Save product'}</button></div></div></form>`;
   openModal('Add a product or service', 'Build a useful, reusable catalog for campaign planning.', body);
 }
 function campaignDetail(id) {
@@ -243,9 +254,15 @@ document.addEventListener('click', async event => {
   if (!button) return;
   const action = button.dataset.action;
   try {
-    if (action === 'toggle-menu') { $('#sidebar').classList.toggle('is-open'); return; }
+    if (action === 'toggle-menu') {
+      const sidebar = $('#sidebar');
+      const open = sidebar.classList.toggle('is-open');
+      button.setAttribute('aria-expanded', String(open));
+      return;
+    }
     if (action === 'new-campaign') { campaignModal(); return; }
     if (action === 'new-product') { productModal(); return; }
+    if (action === 'edit-product') { productModal(button.dataset.id); return; }
     if (action === 'view-campaign') { campaignDetail(button.dataset.id); return; }
     if (action === 'edit-campaign') { const id = button.dataset.id; closeModal(); campaignModal(id); return; }
     if (action === 'close-modal') { closeModal(); return; }
@@ -273,6 +290,17 @@ document.addEventListener('click', async event => {
       $('#campaignContent').value = result.content || '';
       button.disabled = false; button.innerHTML = `${icon('spark')} Suggest campaign idea and copy`;
       showToast(result.warning || `Campaign idea drafted with ${result.source === 'gemini' ? 'Gemini' : 'starter templates'}.`); return;
+    }
+    if (action === 'generate-offers') {
+      button.disabled = true; button.textContent = 'Generating…';
+      const product = board.products[0] || {};
+      try {
+        studioOutput = { ...(await generate('offers', { product, productName: product.name })), mode: 'offers' };
+      } finally {
+        button.disabled = false;
+        button.innerHTML = `${icon('spark')} Suggest offers`;
+      }
+      navigate('audiences'); return;
     }
     if (action === 'generate-audiences') {
       button.disabled = true; button.textContent = 'Generating…';
@@ -323,8 +351,11 @@ document.addEventListener('submit', async event => {
       closeModal(); await refreshBoard(); showToast(id ? 'Campaign updated.' : 'Campaign saved.'); return;
     }
     if (form.id === 'productForm') {
-      event.preventDefault(); await request('/api/products', { method: 'POST', body: JSON.stringify(formObject(form)) });
-      closeModal(); await refreshBoard(); showToast('Product saved.'); return;
+      event.preventDefault();
+      const data = formObject(form), id = form.dataset.id;
+      if (id) await request(`/api/products/${id}`, { method: 'PUT', body: JSON.stringify(data) });
+      else await request('/api/products', { method: 'POST', body: JSON.stringify(data) });
+      closeModal(); await refreshBoard(); showToast(id ? 'Product updated.' : 'Product saved.'); return;
     }
     if (form.id === 'resultsForm') {
       event.preventDefault(); await request(`/api/results/${form.dataset.id}`, { method: 'POST', body: JSON.stringify(formObject(form)) });

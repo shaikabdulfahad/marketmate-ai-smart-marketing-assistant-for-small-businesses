@@ -7,11 +7,21 @@ A complete hackathon prototype for the MarketMate AI brief: an affordable market
 Requires Python 3.10 or later. No third-party Python packages are needed.
 
 ```bash
-cd ~/Desktop/promptwar_project
+cd /path/to/MarketMate
 python3 server.py
 ```
 
 Open <http://127.0.0.1:8000>. The first run creates `marketmate.sqlite3` and seeds a demo cafe, sample products, and sample campaigns. The seeded campaign metrics are clearly presented as demo/manual data.
+
+## Run tests
+
+The test suite uses only Python's standard library and an isolated temporary SQLite database:
+
+```bash
+python3 test_marketmate.py
+```
+
+It covers health and board reads, product CRUD, campaign validation and results, all local AI fallback modes, security headers, and health probes.
 
 ## Enable Gemini
 
@@ -48,4 +58,6 @@ The key stays on the server and is not sent to the browser or written into the d
 
 ## Prototype boundaries
 
-This is a local hackathon prototype, not a production multi-tenant SaaS service. It has no user authentication, social-account publishing, customer-list import, or third-party analytics connection. Metrics are manually entered; demo data is seeded for presentation. Audience recommendations are hypotheses, and AI output should be reviewed before use. Before public deployment, add authentication and authorization, HTTPS, request limits, stronger input validation, privacy controls, and production-grade database hosting.
+This is a local hackathon prototype, not a production multi-tenant SaaS service. It has no user authentication, social-account publishing, customer-list import, or third-party analytics connection. Metrics are manually entered; demo data is seeded for presentation. Audience recommendations are hypotheses, and AI output should be reviewed before use.
+
+Before public deployment, add authentication and authorization, user-scoped records, a hosted database, stronger input validation, AI usage controls, privacy controls, and production monitoring. The server currently includes local rate limiting and browser security headers; these protect one process but are not substitutes for application authentication or an edge/WAF policy.

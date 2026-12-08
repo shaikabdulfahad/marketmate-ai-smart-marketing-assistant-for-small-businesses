@@ -8,6 +8,8 @@ import os
 import sqlite3
 import urllib.error
 import urllib.request
+from collections import deque
+from threading import Lock
 from datetime import date, timedelta, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,6 +21,22 @@ GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 HOST = os.environ.get("MARKETMATE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8000"))
+RATE_LIMIT = int(os.environ.get("MARKETMATE_RATE_LIMIT", "120"))
+RATE_WINDOW_SECONDS = 60
+request_times = {}
+request_times_lock = Lock()
+
+
+def within_rate_limit(client_address):
+    now = datetime.now(timezone.utc).timestamp()
+    with request_times_lock:
+        timestamps = request_times.setdefault(client_address, deque())
+        while timestamps and now - timestamps[0] > RATE_WINDOW_SECONDS:
+            timestamps.popleft()
+        if len(timestamps) >= RATE_LIMIT:
+            return False
+        timestamps.append(now)
+        return True
 
 
 def connect():
@@ -154,8 +172,8 @@ def generate_with_gemini(mode, payload):
     body = json.dumps({"contents": [{"parts": [{"text": prompt}]}],
                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.65}}).encode()
     req = urllib.request.Request(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_KEY}",
-        data=body, headers={"Content-Type": "application/json"}, method="POST")
+        f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
+        data=body, headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY}, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=25) as response:
             response_data = json.loads(response.read().decode())
@@ -177,6 +195,11 @@ class Handler(BaseHTTPRequestHandler):
         encoded = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'")
         self.send_header("Content-Length", str(len(encoded)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -186,6 +209,28 @@ class Handler(BaseHTTPRequestHandler):
         length = min(int(self.headers.get("Content-Length", "0")), 1_000_000)
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8") or "{}")
+
+    def do_HEAD(self):
+        path = unquote(urlparse(self.path).path)
+        relative = "index.html" if path == "/" else path.lstrip("/")
+        candidate = (ROOT / relative).resolve()
+        if candidate.parent != ROOT or candidate.name not in {"index.html", "app.js", "styles.css"}:
+            self.send_error(404)
+            return
+        if not candidate.is_file():
+            self.send_error(404)
+            return
+        content_type = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
+        self.send_response(200)
+        self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+        self.send_header("Content-Length", str(candidate.stat().st_size))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'")
+        self.end_headers()
 
     def do_GET(self):
         path = unquote(urlparse(self.path).path)
@@ -208,11 +253,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'")
         self.end_headers()
         self.wfile.write(content)
 
     def do_POST(self):
         path = unquote(urlparse(self.path).path)
+        if not within_rate_limit(self.client_address[0]):
+            return self.send_json({"error": "Too many requests. Please wait before trying again."}, 429)
         try:
             data = self.read_json()
             if path == "/api/business":
@@ -287,8 +339,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         path = unquote(urlparse(self.path).path)
+        if not within_rate_limit(self.client_address[0]):
+            return self.send_json({"error": "Too many requests. Please wait before trying again."}, 429)
         try:
             data = self.read_json()
+            if path.startswith("/api/products/"):
+                product_id = int(path.rsplit("/", 1)[-1])
+                if not str(data.get("name", "")).strip():
+                    return self.send_json({"error": "Product name is required."}, 400)
+                with connect() as db:
+                    cur = db.execute("""UPDATE products SET name=?,category=?,description=?,price=?,cost=?,differentiator=? WHERE id=?""", (
+                        data["name"].strip(), data.get("category", ""), data.get("description", ""),
+                        max(0, float(data.get("price") or 0)), max(0, float(data.get("cost") or 0)),
+                        data.get("differentiator", ""), product_id))
+                    if cur.rowcount == 0:
+                        return self.send_json({"error": "Product not found."}, 404)
+                    row = db.execute("SELECT * FROM products WHERE id=?", (product_id,)).fetchone()
+                return self.send_json(row_dict(row))
             if path.startswith("/api/campaigns/"):
                 campaign_id = int(path.rsplit("/", 1)[-1])
                 return self.save_campaign(data, campaign_id)
@@ -298,6 +365,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         path = unquote(urlparse(self.path).path)
+        if not within_rate_limit(self.client_address[0]):
+            return self.send_json({"error": "Too many requests. Please wait before trying again."}, 429)
         try:
             if path.startswith("/api/products/"):
                 table = "products"
