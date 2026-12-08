@@ -130,6 +130,7 @@ def generate(mode: str, ctx: dict[str, Any], cfg: Config) -> dict[str, Any]:
         merged["source"] = "gemini"
         return merged
     except (urllib.error.URLError, TimeoutError, KeyError, IndexError, ValueError, TypeError, json.JSONDecodeError) as exc:
-        log.warning("Gemini call failed (%s); using local rules", type(exc).__name__)
+        failure = f"HTTP {exc.code}" if isinstance(exc, urllib.error.HTTPError) else type(exc).__name__
+        log.warning("Gemini call failed (%s); using local rules", failure)
         result["warning"] = "AI service unavailable; showing the rule-based suggestion instead."
         return result

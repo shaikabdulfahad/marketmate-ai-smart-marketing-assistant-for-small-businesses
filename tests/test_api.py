@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -133,6 +134,12 @@ class GeminiLayerTests(unittest.TestCase):
             data = client.post("/api/generate", json={"mode": "content", "product_id": 1}).get_json()
         self.assertEqual(data["source"], "local-rules")
         self.assertIn("warning", data)
+        http_error = urllib.error.HTTPError("https://example.invalid", 403, "Forbidden", {}, None)
+        with mock.patch.object(ai, "_call_gemini", side_effect=http_error):
+            with self.assertLogs("marketmate.ai", level="WARNING") as captured:
+                data = client.post("/api/generate", json={"mode": "content", "product_id": 1}).get_json()
+        self.assertEqual(data["source"], "local-rules")
+        self.assertIn("HTTP 403", " ".join(captured.output))
 
     def test_key_is_never_exposed(self):
         client = make_client(gemini_key="super-secret-key")
