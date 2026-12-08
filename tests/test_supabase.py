@@ -26,6 +26,21 @@ class SupabaseAuthTests(unittest.TestCase):
         self.assertEqual(client.get("/api/board").status_code, 401)
         self.assertEqual(client.post("/api/products", json={"name": "Tea"}).status_code, 401)
 
+    def test_signed_out_users_get_read_only_demo_without_gemini(self):
+        client, _ = make_supabase_client(gemini_key="must-not-be-used")
+        response = client.get("/api/demo/board")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["business"]["name"], "Bloom & Bean")
+        self.assertTrue(response.get_json()["demoMode"])
+        self.assertFalse(response.get_json()["aiConfigured"])
+
+        with mock.patch("marketmate.ai._call_gemini", side_effect=AssertionError("demo must stay offline")):
+            generated = client.post("/api/demo/generate", json={"mode": "content", "product_id": 1})
+        self.assertEqual(generated.status_code, 200)
+        self.assertEqual(generated.get_json()["source"], "local-rules")
+        self.assertEqual(client.get("/api/demo/export.csv").status_code, 200)
+        self.assertEqual(client.post("/api/business", json={"name": "Shared edit"}).status_code, 401)
+
     def test_verified_user_token_is_passed_to_the_database_adapter(self):
         client, local_path = make_supabase_client()
         database = mock.Mock()

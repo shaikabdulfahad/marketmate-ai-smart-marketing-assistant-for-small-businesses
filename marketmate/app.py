@@ -6,6 +6,7 @@ import io
 import logging
 import time
 from collections import deque
+from dataclasses import replace
 from threading import Lock
 
 from flask import Flask, Response, g, jsonify, request, send_from_directory
@@ -58,6 +59,10 @@ def create_app(config: Config | None = None) -> Flask:
     if not cfg.supabase_enabled and not cfg.vercel:
         local_db = Database(cfg.db_path)
         local_db.initialize()
+    demo_db = local_db
+    if demo_db is None:
+        demo_db = Database(cfg.db_path.with_name("marketmate-demo.sqlite3"))
+        demo_db.initialize()
     limiter = RateLimiter()
 
     def database():
@@ -90,14 +95,15 @@ def create_app(config: Config | None = None) -> Flask:
     def throttle():
         if not request.path.startswith("/api/") or request.method in ("GET", "HEAD", "OPTIONS"):
             return None
-        bucket, limit = ("ai", cfg.ai_rate_limit) if request.path == "/api/generate" else ("write", cfg.rate_limit)
+        bucket, limit = ("ai", cfg.ai_rate_limit) if request.path in ("/api/generate", "/api/demo/generate") else ("write", cfg.rate_limit)
         if not limiter.allow(f"{client_ip()}:{bucket}", limit):
             return jsonify(error="Too many requests. Please wait a minute and try again."), 429
         return None
 
     @app.before_request
     def authenticate():
-        if not request.path.startswith("/api/") or request.path in ("/api/health", "/api/public-config"):
+        public_routes = {"/api/health", "/api/public-config", "/api/demo/board", "/api/demo/export.csv", "/api/demo/generate"}
+        if not request.path.startswith("/api/") or request.path in public_routes:
             return None
         if not cfg.supabase_enabled:
             if cfg.vercel:
@@ -159,14 +165,42 @@ def create_app(config: Config | None = None) -> Flask:
         return jsonify(error="Something went wrong on our side. Please try again."), 500
 
     # ---- read endpoints -----------------------------------------------
-    def build_context(params: dict) -> dict:
-        db = database()
-        business, catalog, campaigns = db.business(), db.products(), db.campaigns()
+    def build_context(params: dict, db=None) -> dict:
+        source = db if db is not None else database()
+        business, catalog, campaigns = source.business(), source.products(), source.campaigns()
         if not business:
             raise ValidationError("Create your business profile before generating suggestions.")
-        product = db.product(params.get("product_id")) or (catalog[0] if catalog else {})
+        product = source.product(params.get("product_id")) or (catalog[0] if catalog else {})
         return {"business": business, "catalog": catalog, "campaigns": campaigns, "product": product,
                 "goal": params["goal"], "channel": params["channel"], "audience": params["audience"], "offer": params["offer"]}
+
+    def board_payload(db, demo: bool = False) -> dict:
+        business, products, campaigns = db.business(), db.products(), db.campaigns()
+        if not business:
+            return {"business": None, "products": [], "campaigns": [], "insights": engine.analyze([], {}),
+                    "defaults": {}, "aiConfigured": cfg.ai_enabled and not demo, "demoMode": demo}
+        goal = ai.goal_from_text(business.get("goal", ""))
+        defaults = {}
+        if products:
+            params = {"goal": goal, "channel": "Instagram", "audience": "nearby customers", "offer": ""}
+            ctx = {"business": business, "catalog": products, "campaigns": campaigns, "product": products[0], **params}
+            defaults = {"goal": goal, "productId": products[0]["id"], **{k: ai.baseline(k, ctx) for k in ("audiences", "offers")}}
+        return {"business": business, "products": products, "campaigns": campaigns,
+                "insights": engine.analyze(campaigns, business), "defaults": defaults,
+                "aiConfigured": cfg.ai_enabled and not demo, "demoMode": demo or not cfg.ai_enabled}
+
+    def export_response(db) -> Response:
+        headers = ["Campaign", "Product", "Goal", "Channel", "Start", "End", "Status", "Audience", "Offer",
+                   "Budget", "Reach", "Clicks", "Orders", "Spend"]
+        keys = ["name", "product_name", "goal", "channel", "start_date", "end_date", "status", "audience", "offer",
+                "budget", "reach", "clicks", "orders", "spend"]
+        out = io.StringIO()
+        writer = csv.writer(out, quoting=csv.QUOTE_ALL)
+        writer.writerow(headers)
+        for campaign in db.campaigns():
+            writer.writerow([_csv_cell(campaign[key]) for key in keys])
+        return Response(out.getvalue(), mimetype="text/csv",
+                        headers={"Content-Disposition": "attachment; filename=marketmate-campaigns.csv"})
 
     @app.get("/api/health")
     def health():
@@ -184,34 +218,19 @@ def create_app(config: Config | None = None) -> Flask:
 
     @app.get("/api/board")
     def board():
-        db = database()
-        business, products, campaigns = db.business(), db.products(), db.campaigns()
-        if not business:
-            return jsonify(business=None, products=[], campaigns=[], insights=engine.analyze([], {}),
-                           defaults={}, aiConfigured=cfg.ai_enabled, demoMode=False)
-        goal = ai.goal_from_text(business.get("goal", ""))
-        defaults = {}
-        if products:
-            params = {"goal": goal, "channel": "Instagram", "audience": "nearby customers", "offer": ""}
-            ctx = {"business": business, "catalog": products, "campaigns": campaigns, "product": products[0], **params}
-            defaults = {"goal": goal, "productId": products[0]["id"], **{k: ai.baseline(k, ctx) for k in ("audiences", "offers")}}
-        return jsonify(business=business, products=products, campaigns=campaigns, insights=engine.analyze(campaigns, business),
-                       defaults=defaults, aiConfigured=cfg.ai_enabled, demoMode=not cfg.ai_enabled)
+        return jsonify(board_payload(database()))
+
+    @app.get("/api/demo/board")
+    def demo_board():
+        return jsonify(board_payload(demo_db, demo=True))
 
     @app.get("/api/export.csv")
     def export():
-        db = database()
-        headers = ["Campaign", "Product", "Goal", "Channel", "Start", "End", "Status", "Audience", "Offer",
-                   "Budget", "Reach", "Clicks", "Orders", "Spend"]
-        keys = ["name", "product_name", "goal", "channel", "start_date", "end_date", "status", "audience", "offer",
-                "budget", "reach", "clicks", "orders", "spend"]
-        out = io.StringIO()
-        writer = csv.writer(out, quoting=csv.QUOTE_ALL)
-        writer.writerow(headers)
-        for c in db.campaigns():
-            writer.writerow([_csv_cell(c[k]) for k in keys])
-        return Response(out.getvalue(), mimetype="text/csv",
-                        headers={"Content-Disposition": "attachment; filename=marketmate-campaigns.csv"})
+        return export_response(database())
+
+    @app.get("/api/demo/export.csv")
+    def demo_export():
+        return export_response(demo_db)
 
     # ---- business ------------------------------------------------------
     @app.post("/api/business")
@@ -256,6 +275,12 @@ def create_app(config: Config | None = None) -> Flask:
         params = validation.generate_request(body())
         mode = params.pop("mode")
         return jsonify(ai.generate(mode, build_context(params), cfg))
+
+    @app.post("/api/demo/generate")
+    def demo_generate():
+        params = validation.generate_request(body())
+        mode = params.pop("mode")
+        return jsonify(ai.generate(mode, build_context(params, demo_db), replace(cfg, gemini_key="")))
 
     # ---- static front end (explicit allow-list only) ------------------
     @app.get("/")

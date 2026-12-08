@@ -8,6 +8,7 @@ const AUTH_SESSION_KEY = 'marketmate.auth.session';
 let board = null;
 let apiConfig = { mode: 'local' };
 let authSession = loadAuthSession();
+let demoMode = false;
 let activePage = 'overview';
 let calendarDate = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
 let studioOutput = null;
@@ -107,19 +108,25 @@ async function fetchApi(path, options = {}, retryAuth = true) {
   return response;
 }
 async function request(path, options = {}) {
+  const method = (options.method || 'GET').toUpperCase();
+  if (demoMode && method !== 'GET' && path !== '/api/demo/generate') {
+    throw new Error('This sample workspace is read-only. Sign in to save your own changes.');
+  }
   const response = await fetchApi(path, options);
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'The request could not be completed.');
   return data;
 }
 async function refreshBoard() {
-  board = await request('/api/board');
+  board = await request(demoMode ? '/api/demo/board' : '/api/board');
   $('#app').classList.remove('hidden');
   authRoot.classList.add('hidden');
   document.body.classList.remove('auth-mode');
   document.querySelector('.skip-link').hidden = false;
   document.body.classList.toggle('onboarding', !board.business && apiConfig.mode === 'supabase');
-  $('#logoutButton').classList.toggle('hidden', apiConfig.mode !== 'supabase');
+  const accountButton = $('#logoutButton');
+  accountButton.classList.toggle('hidden', apiConfig.mode !== 'supabase');
+  accountButton.textContent = demoMode ? 'Sign in to save' : 'Sign out';
   audienceOutput = null; offerOutput = null;
   const name = board.business?.name || 'Your business';
   $('#sidebarBusiness').textContent = name;
@@ -134,7 +141,7 @@ function showAuthScreen(message = '') {
   document.querySelector('.skip-link').hidden = true;
   $('#app').classList.add('hidden');
   authRoot.classList.remove('hidden');
-  authRoot.innerHTML = `<main class="panel auth-card"><div class="brand-mark">M</div><p class="eyebrow">MarketMate AI</p><h1>Your marketing workspace</h1><p>Sign in or create an account to keep your business data private to you.</p><form id="authForm"><div class="field"><label for="authEmail">Email</label><input id="authEmail" name="email" type="email" autocomplete="email" required></div><div class="field"><label for="authPassword">Password</label><input id="authPassword" name="password" type="password" autocomplete="current-password" minlength="8" required></div><div class="auth-actions"><button class="button button-primary" type="submit" name="mode" value="signin">Sign in</button><button class="button button-secondary" type="submit" name="mode" value="signup">Create account</button></div><p class="notice-box" id="authMessage" role="status" ${message ? '' : 'hidden'}>${escapeHtml(message)}</p></form><p class="field-hint">Use a unique password. Supabase handles account credentials; MarketMate never stores your password.</p></main>`;
+  authRoot.innerHTML = `<main class="panel auth-card"><div class="brand-mark">M</div><p class="eyebrow">MarketMate AI</p><h1>Your marketing workspace</h1><p>Sign in or create an account to keep your business data private to you.</p><form id="authForm"><div class="field"><label for="authEmail">Email</label><input id="authEmail" name="email" type="email" autocomplete="email" required></div><div class="field"><label for="authPassword">Password</label><input id="authPassword" name="password" type="password" autocomplete="current-password" minlength="8" required></div><div class="auth-actions"><button class="button button-primary" type="submit" name="mode" value="signin">Sign in</button><button class="button button-secondary" type="submit" name="mode" value="signup">Create account</button></div><p class="notice-box" id="authMessage" role="status" ${message ? '' : 'hidden'}>${escapeHtml(message)}</p></form>${demoMode ? '<button class="button button-secondary auth-back" type="button" data-action="back-to-demo">Back to sample workspace</button>' : ''}<p class="field-hint">Use a unique password. Supabase handles account credentials; MarketMate never stores your password.</p></main>`;
   const heading = $('#authRoot h1');
   heading.tabIndex = -1;
   heading.focus();
@@ -330,7 +337,8 @@ function render() {
   }
   document.body.classList.remove('onboarding');
   const views = { overview: overviewPage, campaigns: campaignsPage, planner: plannerPage, studio: studioPage, products: productsPage, audiences: audiencePage, analytics: analyticsPage, 'business-plan': businessPlanPage, settings: settingsPage };
-  contentRoot.innerHTML = (views[activePage] || overviewPage)();
+  const demoNotice = demoMode ? '<div class="notice-box demo-notice" role="status">Sample workspace · read only. Changes are not saved. <button class="text-link" type="button" data-action="logout">Sign in to save your own workspace</button></div>' : '';
+  contentRoot.innerHTML = demoNotice + (views[activePage] || overviewPage)();
   bindPageInputs();
 }
 function updateDiscountCheck() {
@@ -391,10 +399,10 @@ function campaignDetail(id) {
   openModal(c.name, `${c.channel} · ${localDate(c.start_date)} – ${localDate(c.end_date)}`, body, footer, true);
 }
 async function generate(mode, data = {}) {
-  return request('/api/generate', { method: 'POST', body: JSON.stringify({ mode, ...data }) });
+  return request(demoMode ? '/api/demo/generate' : '/api/generate', { method: 'POST', body: JSON.stringify({ mode, ...data }) });
 }
 async function exportCampaigns() {
-  const response = await fetchApi('/api/export.csv', { headers: { Accept: 'text/csv' } });
+  const response = await fetchApi(demoMode ? '/api/demo/export.csv' : '/api/export.csv', { headers: { Accept: 'text/csv' } });
   if (!response.ok) {
     const data = await response.json();
     throw new Error(data.error || 'Campaign data could not be exported.');
@@ -424,12 +432,20 @@ document.addEventListener('click', async event => {
       return;
     }
     if (action === 'logout') {
+      if (demoMode) { showAuthScreen(); return; }
       try {
         if (authSession?.access_token) await supabaseAuth('logout', {}, authSession.access_token);
       } finally {
         clearAuthSession();
-        showAuthScreen();
+        demoMode = apiConfig.mode === 'supabase';
+        if (demoMode) await refreshBoard();
+        else showAuthScreen();
       }
+      return;
+    }
+    if (action === 'back-to-demo') {
+      demoMode = true;
+      await refreshBoard();
       return;
     }
     if (action === 'new-campaign') { campaignModal(); return; }
@@ -520,6 +536,7 @@ document.addEventListener('submit', async event => {
         if (!session.access_token || !session.refresh_token) throw new Error('Supabase did not return a valid sign-in session.');
         saveAuthSession(session);
       }
+      demoMode = false;
       await refreshBoard();
       return;
     }
@@ -596,8 +613,7 @@ document.addEventListener('keydown', event => {
     if (apiConfig.mode === 'supabase') {
       consumeAuthRedirect();
       if (!authSession) {
-        showAuthScreen();
-        return;
+        demoMode = true;
       }
     }
     await refreshBoard();

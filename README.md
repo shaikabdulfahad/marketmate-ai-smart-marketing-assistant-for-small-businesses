@@ -51,7 +51,7 @@ Without Supabase settings, local development uses `marketmate.sqlite3` and clear
 4. Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in Vercel Environment Variables. `SUPABASE_ANON_KEY` is accepted for older projects. Never set or expose a service-role key in the browser or commit it.
 5. Redeploy. The production app deliberately fails closed and displays a setup message if Supabase is not configured.
 
-The Supabase migration creates `businesses`, `products`, and `campaigns`, enables RLS, and grants authenticated users access only to rows owned by their account. New accounts create their own business profile during onboarding. Existing Vercel `/tmp` demo data is not migrated.
+The Supabase migration creates `businesses`, `products`, and `campaigns`, enables RLS, and grants authenticated users access only to rows owned by their account. New accounts create their own business profile during onboarding. Signed-out visitors can immediately explore a separate, read-only Bloom & Bean sample workspace; it does not expose or modify account data. Sign in to create and save a private workspace. Existing Vercel `/tmp` demo data is not migrated.
 
 Optional Gemini wording uses `GEMINI_API_KEY` (server-side only; never sent to the browser). Other settings: `GEMINI_MODEL`, `PORT`, `MARKETMATE_HOST`, `MARKETMATE_DB`, `MARKETMATE_RATE_LIMIT`, and `MARKETMATE_AI_RATE_LIMIT`. Supabase Auth uses the publishable/anon key in the browser, then the Flask API verifies the user's access token and sends that token with database requests so Postgres RLS is enforced. No service-role key is required.
 
@@ -61,12 +61,12 @@ Optional Gemini wording uses `GEMINI_API_KEY` (server-side only; never sent to t
 python3 -m unittest discover -s tests -t . -v
 ```
 
-47 tests, standard library only, run in CI on every push and pull request (`.github/workflows/ci.yml`):
+48 tests, standard library only, run in CI on every push and pull request (`.github/workflows/ci.yml`):
 
 - `test_engine.py`: margin floor, thin-margin handling, goal-dependent offers, scoring, channel limits, analytics edge cases (zero division, overspend, weak funnels).
 - `test_validation.py`: NaN/Infinity, negatives, enums, dates, control characters, consistency of results.
 - `test_api.py`: Flask API behavior, campaign-edit regression, rate limits, security headers, static allow-list, CSV formula injection, and Gemini output/fallback behavior.
-- `test_supabase.py`: authenticated request enforcement, production fail-closed configuration, verified user context, and business-scoped data lookup.
+- `test_supabase.py`: read-only public demo, authenticated request enforcement, production fail-closed configuration, verified user context, and business-scoped data lookup.
 
 ## 6. Architecture
 
@@ -117,7 +117,7 @@ There is **one** implementation of the API. Local development uses SQLite; confi
 - The safety floor (keep at least 50% of unit margin, max 30% off) is a sensible default, not financial advice. Owners should confirm against overheads.
 - Metrics are **entered manually**; no social accounts are connected, so figures are not platform-verified. Audience groups are **hypotheses**, not customer data.
 - Timing hints are common-sense heuristics, labelled as such.
-- Local development intentionally remains a no-login demo with seeded SQLite. The production deployment requires Supabase configuration and authenticated accounts; the Supabase RLS migration must be applied before enabling it.
+- Local development intentionally remains an editable no-login demo with seeded SQLite. Production requires Supabase configuration for private workspaces; when configured, signed-out visitors get a separate read-only seeded demo. The Supabase RLS migration must be applied before enabling authenticated accounts.
 - The prototype allows one business per account and does not provide password resets, social publishing, or platform-connected analytics. Metrics are manual. The in-memory rate limiter protects one process, not a fleet; use an edge/WAF limit before scaling.
 - Supabase Auth tokens are held in browser `sessionStorage`; keep the app's output escaping and Content Security Policy intact, and do not enter sensitive customer data into the optional Gemini prompts.
 
